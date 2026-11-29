@@ -1,7 +1,8 @@
 /* Splat browser checks: threaded CPU fitting with shared memory (cross-origin
  * isolated) and with copied buffers, compared with one thread; the WebGPU
  * fitter against the CPU fitter (tests/splat/gpu_parity.html) and as a job;
- * and the WebGL editor raster compared pixel by pixel with the CPU renderer.
+ * the WebGL editor raster compared pixel by pixel with the CPU renderer; and
+ * both fitters against native mw_splat (tests/splat/gpu_native.html).
  * Run: node tests/splat/run-browser.cjs  (PLAYWRIGHT_MODULE / CHROME_PATH as for the other browser tests) */
 "use strict";
 const fs = require("fs"), http = require("http"), path = require("path");
@@ -16,7 +17,7 @@ function serve(port, isolated) {
     fs.readFile(file, (err, data) => {
       if (err) { res.writeHead(404); res.end(); return; }
       if (isolated) { res.setHeader("Cross-Origin-Opener-Policy", "same-origin"); res.setHeader("Cross-Origin-Embedder-Policy", "require-corp"); }
-      res.setHeader("Content-Type", ({ ".html": "text/html", ".js": "text/javascript", ".png": "image/png", ".css": "text/css" })[path.extname(file)] || "application/octet-stream");
+      res.setHeader("Content-Type", ({ ".html": "text/html", ".js": "text/javascript", ".cjs": "text/javascript", ".json": "application/json", ".png": "image/png", ".css": "text/css" })[path.extname(file)] || "application/octet-stream");
       res.end(data);
     });
   });
@@ -93,6 +94,23 @@ async function run(page, port, isolated) {
       if (!ok) failed = true;
     }
     await page.close();
+    // Both ports versus native mw_splat (tests/splat/parity/native-reference.json).
+    // Single steps agree to float rounding; longer runs only need equal quality,
+    // because GPU compilers round differently (see docs/development/splat.md).
+    const nativePage = await browser.newPage();
+    await nativePage.goto("http://127.0.0.1:8351/tests/splat/gpu_native.html");
+    await nativePage.waitForFunction(() => window.__result, undefined, { timeout: 600000 });
+    const vsNative = await nativePage.evaluate(() => window.__result);
+    if (vsNative.error) { console.log("FAIL WebGPU vs native: " + vsNative.error); failed = true; }
+    else if (!vsNative.webgpu) console.log("SKIP WebGPU vs native: no adapter");
+    else for (const row of vsNative.rows) {
+      const short = /\b1\+0$/.test(row.case), d = row.gpu, ratio = Math.max(row.gpuLoss / row.nativeLoss, row.nativeLoss / row.gpuLoss);
+      const ok = short ? d.pos < 1e-4 && d.color < 1e-3 && d.size < 1e-5 && Math.abs(row.gpuLoss - row.nativeLoss) <= 1e-5 * row.nativeLoss : ratio <= 1.5;
+      console.log(`${ok ? "PASS" : "FAIL"} WebGPU vs native ${row.case} (${vsNative.adapter}): max |Δpos| ${d.pos.toExponential(1)} px, |Δcolour| ${d.color.toExponential(1)}, `
+        + `${d.far} splats > 0.5 px, exact ${d.exact}/${d.values}, loss ${row.gpuLoss.toExponential(4)} vs ${row.nativeLoss.toExponential(4)}`);
+      if (!ok) failed = true;
+    }
+    await nativePage.close();
   } finally {
     await browser.close();
     servers.forEach((server) => server.close());

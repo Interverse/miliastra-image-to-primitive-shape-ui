@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Splat: WebGPU and CPU ports versus native mw_splat</title>
+<script src="/js/splat-core.js"></script>
+<script src="/js/splat-gpu.js"></script>
+<script src="/tests/splat/parity/fixtures.cjs"></script>
+<script src="/tests/splat/parity/cases.cjs"></script>
+<pre id="out">running…</pre>
+<script>
+  /* Runs every case in tests/splat/parity/cases.cjs on both ports and
+   * compares them with the native results recorded by
+   * scripts/splat-native-parity.cjs. Result in window.__result. With
+   * ?idle the page only loads the scripts (splat-native-parity.cjs --stats). */
+  (async () => {
+    if (location.search.includes("idle")) { document.getElementById("out").textContent = "idle"; return; }
+    const out = document.getElementById("out");
+    try {
+      const reference = await (await fetch("/tests/splat/parity/native-reference.json")).json();
+      const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+      const info = adapter ? (adapter.info || {}) : null;
+      const gpu = (t, w, h, p, bg) => SplatGpu.createFitter(t, w, h, p, bg, { core: SplatCore });
+      const rows = [];
+      for (const c of reference.cases) {
+        const fx = SplatFixtures.FIXTURES[c.fixture];
+        const cpu = await SplatParity.runPort(SplatCore, fx, c);
+        const row = { case: `${c.fixture} n=${c.n} seed=${c.seed} ${c.iters}+${c.refine}`, nativeLoss: c.loss, cpuLoss: cpu.loss,
+          cpu: SplatParity.compare(c.splats, cpu.ir, fx) };
+        if (adapter) {
+          const g = await SplatParity.runPort(SplatCore, fx, c, gpu);
+          Object.assign(row, { gpuLoss: g.loss, gpu: SplatParity.compare(c.splats, g.ir, fx), gpuCpu: SplatParity.compare(cpu.ir, g.ir, fx) });
+        }
+        rows.push(row);
+        out.textContent = JSON.stringify(rows, null, 1);
+      }
+      window.__result = { webgpu: !!adapter, adapter: info && [info.vendor, info.architecture, info.description].filter(Boolean).join(" "), rows };
+    } catch (error) {
+      window.__result = { error: String(error && error.stack || error) };
+    }
+    out.textContent = JSON.stringify(window.__result, null, 1);
+  })();
+</script>

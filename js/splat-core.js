@@ -41,17 +41,63 @@ const SplatCore = (() => {
 
   const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
   const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
-  const rampCap = (height) => RAMP_CAP * height / REF_HEIGHT;
+  const rampCap = (height) => Math.fround(Math.fround(RAMP_CAP * height) / REF_HEIGHT); // f32, as upstream
 
-  /* ── random numbers ── */
-  function rng(seed) {
-    let s = (Number(seed) >>> 0) ^ 0x9e3779b9;
-    return () => {
-      s = (s + 0x6d2b79f5) >>> 0;
-      let t = s;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  const f32 = Math.fround;
+  const seed64 = (seed) => BigInt.asUintN(64, BigInt(Math.trunc(Number(seed) || 0)));
+
+  /* ── random numbers: upstream's rand 0.10 StdRng (ChaCha12), seeded by
+   * rand_core's seed_from_u64 (PCG32 key expansion). range(n) and f32()
+   * follow rand's u32 range sampler and its 24-bit float conversion, so the
+   * blue-noise start matches native mw_splat bit for bit. `key` (eight u32
+   * words) bypasses seeding for the test vector. ── */
+  function stdRng(seed, key) {
+    const input = new Uint32Array(16), x = new Uint32Array(16), out = new Uint32Array(16);
+    input.set([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
+    if (key) input.set(key, 4);
+    else {
+      let state = seed64(seed);
+      for (let i = 0; i < 8; i++) {
+        state = BigInt.asUintN(64, state * 0x5851f42d4c957f2dn + 0xa17654e46fbe17f3n);
+        const xs = Number(BigInt.asUintN(32, ((state >> 18n) ^ state) >> 27n)), rot = Number(state >> 59n);
+        input[4 + i] = (xs >>> rot) | (xs << ((32 - rot) & 31));
+      }
+    }
+    const rotl = (v, s) => (v << s) | (v >>> (32 - s));
+    function quarter(a, b, c, d) {
+      x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 16);
+      x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 12);
+      x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 8);
+      x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 7);
+    }
+    let index = 16;
+    function next() {
+      if (index >= 16) {
+        x.set(input);
+        for (let r = 0; r < 6; r++) {
+          quarter(0, 4, 8, 12); quarter(1, 5, 9, 13); quarter(2, 6, 10, 14); quarter(3, 7, 11, 15);
+          quarter(0, 5, 10, 15); quarter(1, 6, 11, 12); quarter(2, 7, 8, 13); quarter(3, 4, 9, 14);
+        }
+        for (let i = 0; i < 16; i++) out[i] = x[i] + input[i];
+        if (++input[12] === 0) input[13]++;
+        index = 0;
+      }
+      return out[index++];
+    }
+    // High and low 32 bits of a 32 × 32-bit product.
+    function wmul(a, b) {
+      const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
+      const ll = al * bl, lh = al * bh, hl = ah * bl, mid = (ll >>> 16) + (lh & 0xffff) + (hl & 0xffff);
+      return [ah * bh + (lh >>> 16) + (hl >>> 16) + Math.floor(mid / 65536), (((mid & 0xffff) << 16) | (ll & 0xffff)) >>> 0];
+    }
+    return {
+      next,
+      f32: () => (next() >>> 8) / 16777216,
+      range(n) { // random_range(0..n) for n ≤ 2^32
+        let [hi, lo] = wmul(next(), n);
+        if (lo > ((-n) >>> 0)) { if (lo + wmul(next(), n)[0] > 0xffffffff) hi++; }
+        return hi;
+      },
     };
   }
   function hash(a, b) {
@@ -104,8 +150,10 @@ const SplatCore = (() => {
   }
 
   /* Composites splats in order over the background for rows [y0, y1).
-   * Writes premultiplied RGBA and log transmittance into band-local arrays. */
-  function forwardRows(p, n, cache, width, y0, y1, background, pixels, trans) {
+   * Writes premultiplied RGBA and log transmittance into band-local arrays.
+   * `ty` is the texture offset along local y: TEXEL in the site frame (y
+   * down), -TEXEL in upstream's frame (y up). */
+  function forwardRows(p, n, cache, width, y0, y1, background, pixels, trans, ty) {
     const M = (y1 - y0) * width;
     const br = background[0], bg = background[1], bb = background[2], ba = background[3];
     for (let q = 0; q < M; q++) { const o = q * 4; pixels[o] = br; pixels[o + 1] = bg; pixels[o + 2] = bb; pixels[o + 3] = ba; trans[q] = 0; }
@@ -125,7 +173,7 @@ const SplatCore = (() => {
           const dx = x + 0.5 - cx, u = c * dx + s * dy, v = c * dy - s * dx;
           if (Math.abs(u) > hx || Math.abs(v) > hy) continue;
           const ex = Math.abs(u) - coreX, ey = Math.abs(v) - coreY;
-          const qx = (ex > 0 ? (u < 0 ? -ex : ex) * irx : 0) - TEXEL, qy = (ey > 0 ? (v < 0 ? -ey : ey) * iry : 0) - TEXEL;
+          const qx = (ex > 0 ? (u < 0 ? -ex : ex) * irx : 0) - TEXEL, qy = (ey > 0 ? (v < 0 ? -ey : ey) * iry : 0) - ty;
           const d2 = qx * qx + qy * qy;
           if (d2 >= 1) continue;
           const t = 1 - Math.sqrt(d2), kern = t * (0.5 + t * (1.5 - t));
@@ -141,14 +189,14 @@ const SplatCore = (() => {
   }
 
   /* Composites splats in order over the background. Returns premultiplied
-   * RGBA and transmittance, both row-major with y down. */
-  function render(p, n, width, height, background, cap, out) {
+   * RGBA and transmittance, both row-major with y down (for the site frame). */
+  function render(p, n, width, height, background, cap, out, ty = TEXEL) {
     const N = width * height;
     const pixels = out && out.pixels && out.pixels.length === N * 4 ? out.pixels : new Float64Array(N * 4);
     const trans = out && out.trans && out.trans.length === N ? out.trans : new Float64Array(N);
     const cache = out && out.cache && out.cache.length >= n * CACHE ? out.cache : new Float64Array(Math.max(1, n) * CACHE);
     fillCache(p, n, width, height, cap, cache);
-    forwardRows(p, n, cache, width, 0, height, background, pixels, trans);
+    forwardRows(p, n, cache, width, 0, height, background, pixels, trans, ty);
     for (let q = 0; q < N; q++) trans[q] = Math.exp(trans[q]);
     return { pixels, trans, cache };
   }
@@ -166,12 +214,32 @@ const SplatCore = (() => {
     return out;
   }
 
-  /* 8-bit straight RGBA → premultiplied float RGBA. */
+  /* 8-bit straight RGBA → premultiplied float RGBA, rounded like upstream's
+   * f32 image load (v / 255, then rgb × a). */
   function premultiply(rgba) {
     const out = new Float64Array(rgba.length);
     for (let i = 0; i < rgba.length; i += 4) {
-      const a = rgba[i + 3] / 255;
-      out[i] = rgba[i] / 255 * a; out[i + 1] = rgba[i + 1] / 255 * a; out[i + 2] = rgba[i + 2] / 255 * a; out[i + 3] = a;
+      const a = f32(rgba[i + 3] / 255);
+      out[i] = f32(f32(rgba[i] / 255) * a); out[i + 1] = f32(f32(rgba[i + 1] / 255) * a); out[i + 2] = f32(f32(rgba[i + 2] / 255) * a); out[i + 3] = a;
+    }
+    return out;
+  }
+
+  /* Upstream fits in its GPU frame: rows bottom to top (y up), rotation
+   * counter-clockwise. Both fitters work in that frame, so tiles, gradient
+   * blocks and redistribution cells line up with native mw_splat; params and
+   * images outside the fitters stay y down. Both conversions are their own
+   * inverse and exact. */
+  function flipRows(src, width, height, channels) {
+    const out = new Float64Array(src.length), row = width * channels;
+    for (let y = 0; y < height; y++) out.set(src.subarray((height - 1 - y) * row, (height - y) * row), y * row);
+    return out;
+  }
+  function flipParams(src, n, height, out) {
+    for (let i = 0; i < n; i++) {
+      const k = i * STRIDE;
+      for (let j = 0; j < STRIDE; j++) out[k + j] = src[k + j];
+      out[k + 1] = height - src[k + 1]; out[k + 4] = -src[k + 4];
     }
     return out;
   }
@@ -196,32 +264,59 @@ const SplatCore = (() => {
           }
         }
         const o = (y * fw + x) * 4, inv = wsum > 0 ? 1 / wsum : 0;
-        out[o] = r * inv; out[o + 1] = g * inv; out[o + 2] = b * inv; out[o + 3] = a * inv;
+        out[o] = r * inv; out[o + 1] = g * inv; out[o + 2] = b * inv; out[o + 3] = wsum > 0 ? a / wsum : 0;
       }
     }
     return out;
   }
 
-  /* ── initialization (upstream init.rs) ── */
-  const MS_BANDWIDTH = 0.1, MS_EPS = 0.01, MS_MAX_ITERS = 64, MS_MAX_SAMPLES = 4096;
-  const FEATHER = 0.5, CANDIDATES = 24, NO_GEN_ALPHA = 0.01;
+  /* ── initialization (upstream init.rs) ──
+   * Mirrors upstream's f32 arithmetic (Math.fround) and its f64 sums, so the
+   * starting splats equal native mw_splat's for the same image and seed. */
+  const MS_BANDWIDTH = f32(0.1), MS_EPS = f32(0.01), MS_MAX_ITERS = 64, MS_MAX_SAMPLES = 4096;
+  const FEATHER = 0.5, CANDIDATES = 24, NO_GEN_ALPHA = f32(0.01);
 
   function cellOf(c, inv, g) {
-    const f = (v) => clamp(Math.floor(v * inv), 0, g - 1);
+    const f = (v) => clamp(Math.floor(f32(v * inv)), 0, g - 1);
     return [f(c[0]), f(c[1]), f(c[2])];
   }
-  const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+  const dist2 = (a, b) => {
+    const d0 = f32(a[0] - b[0]), d1 = f32(a[1] - b[1]), d2 = f32(a[2] - b[2]);
+    return f32(f32(f32(d0 * d0) + f32(d1 * d1)) + f32(d2 * d2));
+  };
+
+  // petgraph's UnionFind (union by rank, path halving), whose roots decide
+  // which of two equally large colour clusters becomes the background.
+  function unionFind(n) {
+    const parent = Array.from({ length: n }, (_, i) => i), rank = new Uint8Array(n);
+    const findMut = (x) => {
+      let up = parent[x];
+      while (up !== x) { const grand = parent[up]; parent[x] = grand; x = up; up = grand; }
+      return x;
+    };
+    return {
+      find(x) { while (parent[x] !== x) x = parent[x]; return x; },
+      union(x, y) {
+        if (x === y) return;
+        const a = findMut(x), b = findMut(y);
+        if (a === b) return;
+        if (rank[a] < rank[b]) parent[a] = b;
+        else if (rank[a] > rank[b]) parent[b] = a;
+        else { parent[b] = a; rank[a]++; }
+      },
+    };
+  }
 
   function meanShiftBackground(img, width, height) {
-    const stride = Math.max(1, Math.ceil(Math.sqrt(width * height / MS_MAX_SAMPLES)));
+    const stride = Math.max(1, Math.ceil(f32(Math.sqrt(f32(f32(width * height) / MS_MAX_SAMPLES)))));
     const samples = [];
     for (let y = 0; y < height; y += stride) for (let x = 0; x < width; x += stride) {
       const i = (y * width + x) * 4; samples.push([img[i], img[i + 1], img[i + 2]]);
     }
-    const inv = 1 / MS_BANDWIDTH, g = Math.max(1, Math.ceil(inv)) + 1;
+    const inv = f32(1 / MS_BANDWIDTH), g = Math.max(1, Math.ceil(inv)) + 1;
     const grid = Array.from({ length: g * g * g }, () => []);
     samples.forEach((c, i) => { const [a, b, d] = cellOf(c, inv, g); grid[(a * g + b) * g + d].push(i); });
-    const h2 = MS_BANDWIDTH * MS_BANDWIDTH;
+    const h2 = f32(MS_BANDWIDTH * MS_BANDWIDTH), eps2 = f32(MS_EPS * MS_EPS);
     const modes = samples.map((start) => {
       let x = start;
       for (let it = 0; it < MS_MAX_ITERS; it++) {
@@ -235,32 +330,34 @@ const SplatCore = (() => {
                 if (dist2(x, q) <= h2) { sx += q[0]; sy += q[1]; sz += q[2]; count++; }
               }
         if (!count) break;
-        const m = [sx / count, sy / count, sz / count];
-        if (dist2(x, m) <= MS_EPS * MS_EPS) return m;
+        const m = [f32(sx / count), f32(sy / count), f32(sz / count)];
+        if (dist2(x, m) <= eps2) return m;
         x = m;
       }
       return x;
     });
-    // Merge nearby modes and average the samples of the largest cluster.
-    const merge = MS_BANDWIDTH * 0.5, minv = 1 / Math.max(merge, 1e-4), mg = Math.max(1, Math.ceil(minv)) + 1;
+    // Merge nearby modes and average the samples of the largest cluster
+    // (the last one of equal size, as Rust's max_by_key picks).
+    const n = modes.length, merge = f32(MS_BANDWIDTH * 0.5), minv = f32(1 / Math.max(merge, f32(1e-4)));
+    const mg = Math.max(1, Math.ceil(minv)) + 1, r2 = f32(merge * merge);
     const mgrid = Array.from({ length: mg * mg * mg }, () => []);
     modes.forEach((m, i) => { const [a, b, d] = cellOf(m, minv, mg); mgrid[(a * mg + b) * mg + d].push(i); });
-    const parent = modes.map((_, i) => i);
-    const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-    const r2 = merge * merge;
+    const dsu = unionFind(n);
     modes.forEach((m, i) => {
       const [a, b, d] = cellOf(m, minv, mg);
       for (let da = Math.max(0, a - 1); da <= Math.min(mg - 1, a + 1); da++)
         for (let db = Math.max(0, b - 1); db <= Math.min(mg - 1, b + 1); db++)
           for (let dc = Math.max(0, d - 1); dc <= Math.min(mg - 1, d + 1); dc++)
-            for (const j of mgrid[(da * mg + db) * mg + dc]) if (j > i && dist2(m, modes[j]) <= r2) parent[find(i)] = find(j);
+            for (const j of mgrid[(da * mg + db) * mg + dc]) if (j > i && dist2(m, modes[j]) <= r2) dsu.union(i, j);
     });
-    const size = new Map();
-    let root = 0, best = -1;
-    modes.forEach((_, i) => { const r = find(i), s = (size.get(r) || 0) + 1; size.set(r, s); if (s > best) { best = s; root = r; } });
+    const roots = modes.map((_, i) => dsu.find(i)), size = new Uint32Array(n);
+    for (const r of roots) size[r]++;
+    let root = 0;
+    for (let r = 0; r < n; r++) if (size[r] >= size[root]) root = r;
     const acc = [0, 0, 0]; let count = 0;
-    modes.forEach((_, i) => { if (find(i) === root) { acc[0] += samples[i][0]; acc[1] += samples[i][1]; acc[2] += samples[i][2]; count++; } });
-    return acc.map((v) => v / Math.max(1, count));
+    for (let i = 0; i < n; i++) if (roots[i] === root) { acc[0] += samples[i][0]; acc[1] += samples[i][1]; acc[2] += samples[i][2]; count++; }
+    const scale = 1 / Math.max(1, count);
+    return acc.map((v) => f32(v * scale));
   }
 
   function backgroundColor(img, width, height) {
@@ -273,72 +370,102 @@ const SplatCore = (() => {
     const allowed = [];
     for (let q = 0; q < width * height; q++) if (img[q * 4 + 3] >= NO_GEN_ALPHA) allowed.push(q);
     if (!allowed.length) for (let q = 0; q < width * height; q++) allowed.push(q);
-    const cell = Math.max(1, Math.sqrt(width * height / Math.max(1, n))) * 0.5;
-    const gw = Math.ceil(width / cell) + 1, gh = Math.ceil(height / cell) + 1;
+    const cell = f32(Math.max(f32(Math.sqrt(f32(f32(width * height) / Math.max(1, n)))), 1) * 0.5);
+    const gw = Math.ceil(f32(width / cell)) + 1, gh = Math.ceil(f32(height / cell)) + 1;
     const grid = Array.from({ length: gw * gh }, () => []);
     const points = new Float64Array(n * 2);
     for (let i = 0; i < n; i++) {
       let bx = 0, by = 0, bestDist = -1;
       for (let c = 0; c < CANDIDATES; c++) {
-        const idx = allowed[Math.floor(random() * allowed.length)];
-        const px = idx % width + random(), py = Math.floor(idx / width) + random();
-        const cx = Math.floor(px / cell), cy = Math.floor(py / cell);
+        const idx = allowed[random.range(allowed.length)];
+        const px = f32(idx % width + random.f32()), py = f32(Math.floor(idx / width) + random.f32());
+        const cx = Math.floor(f32(px / cell)), cy = Math.floor(f32(py / cell));
         let dist = Infinity;
         for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
           const gx = cx + dx, gy = cy + dy;
           if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) continue;
-          for (const q of grid[gx + gy * gw]) dist = Math.min(dist, (q[0] - px) ** 2 + (q[1] - py) ** 2);
+          for (const q of grid[gx + gy * gw]) {
+            const ex = f32(q[0] - px), ey = f32(q[1] - py);
+            dist = Math.min(dist, f32(f32(ex * ex) + f32(ey * ey)));
+          }
         }
         if (dist > bestDist) { bestDist = dist; bx = px; by = py; }
       }
-      grid[Math.floor(bx / cell) + Math.floor(by / cell) * gw].push([bx, by]);
+      grid[Math.floor(f32(bx / cell)) + Math.floor(f32(by / cell)) * gw].push([bx, by]);
       points[i * 2] = bx; points[i * 2 + 1] = by;
     }
     return points;
   }
 
   function featherMean(img, width, height, cx, cy, hs) {
-    const ramp = Math.max(2 * FEATHER * hs, 1e-9), rad = Math.ceil(hs);
+    const ramp = Math.max(f32(f32(2 * FEATHER) * hs), f32(1e-9)), rad = Math.ceil(hs);
     const ix = Math.round(cx), iy = Math.round(cy);
     const x0 = Math.max(0, ix - rad), x1 = Math.min(width, ix + rad + 1);
     const y0 = Math.max(0, iy - rad), y1 = Math.min(height, iy + rad + 1);
-    const ss = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+    const ss = (t) => { t = clamp(t, 0, 1); return f32(f32(t * t) * f32(3 - f32(2 * t))); };
+    const tent = (d) => ss(f32(f32(hs - Math.abs(d)) / ramp));
     const acc = [0, 0, 0, 0]; let wsum = 0;
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-      const w = ss((hs - Math.abs(x + 0.5 - cx)) / ramp) * ss((hs - Math.abs(y + 0.5 - cy)) / ramp);
+      const w = f32(tent(f32(f32(x + 0.5) - cx)) * tent(f32(f32(y + 0.5) - cy)));
       if (w <= 0) continue;
       const i = (y * width + x) * 4;
       acc[0] += w * img[i]; acc[1] += w * img[i + 1]; acc[2] += w * img[i + 2]; acc[3] += w * img[i + 3]; wsum += w;
     }
-    return wsum <= 1e-12 ? [0, 0, 0, 0] : acc.map((v) => v / wsum);
+    const scale = 1 / wsum;
+    return wsum <= 1e-12 ? [0, 0, 0, 0] : acc.map((v) => f32(v * scale));
   }
 
+  /* Upstream init(): blue-noise centres, feathered mean colours and a
+   * mean-shift background. Positions and sizes take the same f32 round trip
+   * through uv space as upstream's splats.json and Learner::new. Returns
+   * y-down params (STRIDE values per splat). `fixedScale` keeps scale 1 for
+   * animation frames, which allows sizes below the ramp minimum. */
   function initialize(img, width, height, n, seed, fixedScale = false) {
-    const size = Math.max(1, Math.sqrt(width * height / Math.max(1, n)));
-    const rawSize = fixedScale ? size : Math.max(size, 2 * rampCap(height));
+    const size = f32(Math.max(f32(Math.sqrt(f32(f32(width * height) / Math.max(1, n)))), 1));
+    const rawSize = fixedScale ? size : Math.max(size, f32(f32(2 * RAMP_CAP * height) / REF_HEIGHT));
+    const scale = f32(size / rawSize), hs = f32(size * 0.5);
     const background = backgroundColor(img, width, height);
-    const points = blueNoise(img, width, height, n, rng(seed));
+    const points = blueNoise(img, width, height, n, stdRng(seed));
+    const w = f32(f32(rawSize / width) * width), h = f32(f32(rawSize / height) * height);
     const p = new Float64Array(n * STRIDE);
     for (let i = 0; i < n; i++) {
-      const x = points[i * 2], y = points[i * 2 + 1], c = featherMean(img, width, height, x, y, size * 0.5), k = i * STRIDE;
-      p[k] = x; p[k + 1] = y; p[k + 2] = rawSize; p[k + 3] = rawSize; p[k + 4] = 0;
-      p[k + 5] = c[0]; p[k + 6] = c[1]; p[k + 7] = c[2]; p[k + 8] = c[3]; p[k + 9] = size / rawSize; p[k + 10] = size / rawSize;
+      const x = points[i * 2], y = points[i * 2 + 1], c = featherMean(img, width, height, x, y, hs), k = i * STRIDE;
+      p[k] = f32(f32(x / width) * width); p[k + 1] = height - f32(f32(f32(height - y) / height) * height);
+      p[k + 2] = w; p[k + 3] = h; p[k + 4] = 0;
+      p[k + 5] = c[0]; p[k + 6] = c[1]; p[k + 7] = c[2]; p[k + 8] = c[3]; p[k + 9] = scale; p[k + 10] = scale;
     }
     return { params: p, background };
   }
 
+  /* y-down params → upstream splats.json splats, rounded to f32 like
+   * Learner::read_splats (pos / dims, y up, rotation counter-clockwise). */
+  function paramsToIr(p, n, width, height) {
+    const splats = [];
+    for (let i = 0; i < n; i++) {
+      const k = i * STRIDE;
+      splats.push({
+        pos: [f32(f32(p[k]) / width), f32(f32(height - p[k + 1]) / height)], size: [f32(f32(p[k + 2]) / width), f32(f32(p[k + 3]) / height)],
+        rot: f32(-p[k + 4]), color: [f32(p[k + 5]), f32(p[k + 6]), f32(p[k + 7]), f32(p[k + 8])], scale: [f32(p[k + 9]), f32(p[k + 10])],
+      });
+    }
+    return splats;
+  }
+
   /* ── training (upstream learn.rs and shaders) ── */
 
+  /* Upstream scheduler::default redistribution step for `iter` of `iters`
+   * (f32, as the native scheduler computes it): cell size, move count,
+   * moved splat size and the iteration-derived seed. */
   function redistribution(width, height, count, iter, iters, seed) {
-    const spacing = Math.sqrt(width * height / Math.max(1, count)), progress = iter / iters;
-    const cellSize = Math.max(1, Math.floor(spacing * 2 ** (1 - 3 * progress)));
+    const spacing = f32(Math.sqrt(f32(f32(width * height) / Math.max(1, count)))), progress = f32(iter / iters);
+    const cellSize = Math.floor(Math.max(f32(spacing * f32(2 ** f32(1 - f32(3 * progress)))), 1));
     const cells = Math.ceil(width / cellSize) * Math.ceil(height / cellSize);
-    const moveCount = Math.max(1, Math.floor(0.25 * 2 ** (-3 * progress) * cells));
+    const moveCount = Math.floor(Math.max(f32(f32(0.25 * f32(2 ** f32(-3 * progress))) * f32(cells)), 1));
     const u64 = x => BigInt.asUintN(64, x);
-    let x = u64(BigInt(Math.trunc(seed || 0))) ^ u64(BigInt(iter) * 0x9e3779b97f4a7c15n);
+    let x = seed64(seed) ^ u64(BigInt(iter) * 0x9e3779b97f4a7c15n);
     x = u64((x ^ (x >> 30n)) * 0xbf58476d1ce4e5b9n);
     x = u64((x ^ (x >> 27n)) * 0x94d049bb133111ebn);
-    return [cellSize, moveCount, spacing * 0.9, Number(BigInt.asUintN(32, x ^ (x >> 31n)))];
+    return [cellSize, moveCount, f32(spacing * f32(0.9)), Number(BigInt.asUintN(32, x ^ (x >> 31n)))];
   }
 
   function normalCdf(x) {
@@ -373,14 +500,58 @@ const SplatCore = (() => {
     return [Math.max(0, Math.floor(left / 16) * 16), Math.min(width, Math.ceil(right / 16) * 16)];
   }
 
+  /* Upstream's fixed-point gradient: each 2 × 2 pixel block adds
+   * i32(round(sum × scale)) per parameter, scale = 2^28 × canvas area over
+   * the splat's extent (learn.wesl grad_scales). Like WGSL, rounding is half
+   * to even and the conversion saturates. Each block sum is rounded to f32
+   * before scaling, as on the GPU; tracking native depends on it. */
+  const GRAD_SCALE = 268435456;
+  function gradFactors(p, k, area, out) {
+    const ex = f32(p[k + 2] * p[k + 9]), ey = f32(p[k + 3] * p[k + 10]), a = f32(GRAD_SCALE * area);
+    const lx = f32(a / Math.max(ex, f32(1e-6))), ly = f32(a / Math.max(ey, f32(1e-6))), quad = f32(a / Math.max(f32(ex * ey), f32(1e-6)));
+    const wh = f32(p[k + 2] * p[k + 3]);
+    out[0] = lx; out[1] = ly; out[2] = lx; out[3] = ly; out[4] = quad; out[5] = quad; out[6] = quad; out[7] = quad; out[8] = quad;
+    out[9] = f32(a / Math.max(f32(wh * p[k + 10]), f32(1e-6))); out[10] = f32(a / Math.max(f32(wh * p[k + 9]), f32(1e-6)));
+    return out;
+  }
+  function fixedPoint(v) {
+    const r = (v + 6755399441055744) - 6755399441055744; // 1.5 × 2^52: rounds half to even
+    return r > 2147483647 ? 2147483647 : r < -2147483648 ? -2147483648 : r === r ? r : 0;
+  }
+
+  // Native stores signed integer gradients in eight copies selected by tile.
+  // Combine bands while they are still integers, then reduce copies in f32.
+  const GRAD_COPIES = 8;
+  function decodeGradients(p, area, copies, out) {
+    const factors = new Float64Array(STRIDE);
+    for (let k = 0; k < p.length; k += STRIDE) {
+      gradFactors(p, k, area, factors);
+      for (let j = 0; j < STRIDE; j++) {
+        let sum = 0;
+        for (let copy = 0; copy < GRAD_COPIES; copy++) {
+          sum = f32(sum + f32(copies[k * GRAD_COPIES + copy * STRIDE + j]));
+        }
+        out[k + j] = f32(sum / factors[j]);
+      }
+    }
+    return out;
+  }
+
   /* One horizontal band of rows. pass() renders the band, measures its loss
    * and returns gradients for every splat from the pixels in the band. Bands
-   * are independent, so their losses and gradients simply add up. `target`
-   * and `weights` cover the whole image. */
-  function createBand(target, width, height, weights, background) {
+   * add their integer gradient copies before decoding. Bands that
+   * start on even rows keep upstream's 2 × 2 gradient blocks whole. `target`
+   * and `weights` cover the whole image. The band works in upstream's frame
+   * (y up, texture offset -TEXEL along local y) unless `ty` says otherwise;
+   * `quantize: false` skips the fixed-point rounding (tests only). */
+  function createBand(target, width, height, weights, background, ty = -TEXEL, quantize = true) {
     let pixels = new Float64Array(0), trans = pixels, adjoint = pixels, comp = pixels, before = pixels;
     let cache = new Float64Array(0), grad = new Float64Array(0);
-    const norm = 1 / (width * height * 6);
+    const norm = 1 / (width * height * 6), area = width * height;
+    let localCopies = new Int32Array(0);
+    const tilesWide = Math.ceil(width / 16);
+    const factor = new Float64Array(STRIDE);
+    const SPANS = new Float64Array(4);
 
     function ensure(rows, n) {
       const M = rows * width;
@@ -392,10 +563,10 @@ const SplatCore = (() => {
       if (grad.length !== n * STRIDE) grad = new Float64Array(n * STRIDE); else grad.fill(0);
     }
 
-    function pass(p, n, cap, y0, y1, out) {
+    function pass(p, n, cap, y0, y1, out, bandCopies) {
       ensure(y1 - y0, n);
       fillCache(p, n, width, height, cap, cache);
-      forwardRows(p, n, cache, width, y0, y1, background, pixels, trans);
+      forwardRows(p, n, cache, width, y0, y1, background, pixels, trans, ty);
       // Loss and its derivative per pixel (black and white backdrop terms).
       let loss = 0;
       const M = (y1 - y0) * width, base = y0 * width;
@@ -412,7 +583,13 @@ const SplatCore = (() => {
         before[q] = 0;
       }
       // Replay the composite in order and collect each splat's gradient.
-      const g = out || grad;
+      let copies = bandCopies;
+      if (quantize) {
+        if (!copies && localCopies.length !== p.length * GRAD_COPIES) localCopies = new Int32Array(p.length * GRAD_COPIES);
+        copies = copies || localCopies;
+        copies.fill(0);
+      }
+      const g = grad;
       for (let i = 0; i < n; i++) {
         const o = i * CACHE, x0 = cache[o + 8], x1 = cache[o + 9];
         const ya = Math.max(Math.floor(cache[o + 10] / 16) * 16, y0);
@@ -425,78 +602,124 @@ const SplatCore = (() => {
         const rampLenX = Math.min(halfX, cap), rampLenY = Math.min(halfY, cap);
         const limX = halfX < cap ? 1 : 0, limY = halfY < cap ? 1 : 0;
         const cr = p[k + 5], cg = p[k + 6], cb = p[k + 7], ca = p[k + 8];
-        let gx = 0, gy = 0, gw = 0, gh = 0, grot = 0, gr = 0, gg = 0, gb = 0, ga = 0, gsx = 0, gsy = 0;
         const ux = c * hx, uy = s * hx, vx = -s * hy, vy = c * hy;
         const xs = [cx - ux - vx, cx + ux - vx, cx + ux + vx, cx - ux + vx];
         const ys = [cy - uy - vy, cy + uy - vy, cy + uy + vy, cy - uy + vy];
         // Bound the training band along any local direction before scanning.
         const reach = TEXEL + 0.125 * Math.max(coreX * irx, coreY * iry, 1e-6 * irx, 1e-6 * iry);
         const reachX = hx + reach / irx, reachY = hy + reach / iry;
-        let xa, xb;
-        for (let y = ya; y < yb; y++) {
-          const dy = y + 0.5 - cy, row = (y - y0) * width;
-          if (y === ya || y % 16 === 0) [xa, xb] = tileColumns(xs, ys, y, width);
-          rowSpan(cx, dy, c, s, reachX, reachY, xa, xb);
-          for (let x = SPAN[0]; x < SPAN[1]; x++) {
-            const dx = x + 0.5 - cx;
-            const u = c * dx + s * dy, v = c * dy - s * dx;
-            const ex0 = Math.abs(u) - coreX, ey0 = Math.abs(v) - coreY;
-            const ex = ex0 > 0 ? ex0 : 0, ey = ey0 > 0 ? ey0 : 0;
-            const su = u > 0 ? 1 : u < 0 ? -1 : 0, sv = v > 0 ? 1 : v < 0 ? -1 : 0;
-            const qx = su * ex * irx - TEXEL, qy = sv * ey * iry - TEXEL, d2 = qx * qx + qy * qy;
-            const dist = Math.sqrt(d2), t = Math.max(0, 1 - dist);
-            const inside = Math.abs(u) <= hx && Math.abs(v) <= hy;
-            const kern = inside ? t * (0.5 + t * (1.5 - t)) : 0;
-            let slope = 0;
-            if ((ex > 0 || ey > 0) && dist > 1e-6) {
-              if (dist < 1) slope = 0.5 + 3 * t * (1 - t);
-              else {
-                const wx = qx * qx / d2, wy = qy * qy / d2;
-                const sigma = (0.125 / 3) * Math.max(wx * irx + wy * iry, 1e-6)
-                  / Math.max(wx / Math.max(coreX, 1e-6) + wy / Math.max(coreY, 1e-6), 1e-6);
-                if (dist < 1 + 3 * sigma) slope = tailSlope(dist, sigma);
+        if (quantize) gradFactors(p, k, area, factor);
+        const F0 = quantize ? factor[0] : 1, F1 = quantize ? factor[1] : 1, F4 = quantize ? factor[4] : 1;
+        const F9 = quantize ? factor[9] : 1, F10 = quantize ? factor[10] : 1;
+        let t0 = 0, t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, t8 = 0, t9 = 0, t10 = 0;
+        let xa = 0, xb = 0;
+        // Upstream walks 2 × 2 blocks, pixels (x, y), (x+1, y), (x, y+1), (x+1, y+1),
+        // and adds each block's sums as scaled integers.
+        for (let by = ya - (ya & 1); by < yb; by += 2) {
+          if (by <= ya || by % 16 === 0) [xa, xb] = tileColumns(xs, ys, Math.max(by, ya), width);
+          for (let r = 0; r < 2; r++) {
+            const y = by + r;
+            if (y < ya || y >= yb) { SPANS[r * 2] = SPANS[r * 2 + 1] = 0; continue; }
+            rowSpan(cx, y + 0.5 - cy, c, s, reachX, reachY, xa, xb);
+            SPANS[r * 2] = SPAN[0]; SPANS[r * 2 + 1] = SPAN[1];
+          }
+          const a0s = SPANS[0], a0e = SPANS[1], a1s = SPANS[2], a1e = SPANS[3];
+          const lo = Math.min(a0s < a0e ? a0s : Infinity, a1s < a1e ? a1s : Infinity);
+          const hi = Math.max(a0s < a0e ? a0e : -Infinity, a1s < a1e ? a1e : -Infinity);
+          if (!(lo < hi)) continue;
+          for (let bx = lo - (lo & 1); bx < hi; bx += 2) {
+            let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0, b8 = 0, b9 = 0, b10 = 0, any = false;
+            for (let px = 0; px < 4; px++) {
+              const x = bx + (px & 1), y = by + (px >> 1);
+              if (px < 2 ? x < a0s || x >= a0e : x < a1s || x >= a1e) continue;
+              const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+              const u = c * dx + s * dy, v = c * dy - s * dx;
+              const ex0 = Math.abs(u) - coreX, ey0 = Math.abs(v) - coreY;
+              const ex = ex0 > 0 ? ex0 : 0, ey = ey0 > 0 ? ey0 : 0;
+              const su = u > 0 ? 1 : u < 0 ? -1 : 0, sv = v > 0 ? 1 : v < 0 ? -1 : 0;
+              const qx = su * ex * irx - TEXEL, qy = sv * ey * iry - ty, d2 = qx * qx + qy * qy;
+              const dist = Math.sqrt(d2), t = Math.max(0, 1 - dist);
+              const inside = Math.abs(u) <= hx && Math.abs(v) <= hy;
+              const kern = inside ? t * (0.5 + t * (1.5 - t)) : 0;
+              let slope = 0;
+              if ((ex > 0 || ey > 0) && dist > 1e-6) {
+                if (dist < 1) slope = 0.5 + 3 * t * (1 - t);
+                else {
+                  const wx = qx * qx / d2, wy = qy * qy / d2;
+                  const sigma = (0.125 / 3) * Math.max(wx * irx + wy * iry, 1e-6)
+                    / Math.max(wx / Math.max(coreX, 1e-6) + wy / Math.max(coreY, 1e-6), 1e-6);
+                  if (dist < 1 + 3 * sigma) slope = tailSlope(dist, sigma);
+                }
               }
+              if (!kern && !slope) continue;
+              any = true;
+              const q = (y - y0) * width + x, at = q * 4, inv = 1 - kern * ca;
+              const logThrough = before[q] + Math.log(Math.max(inv, 1e-30));
+              const after = Math.exp(trans[q] - logThrough);
+              const a0 = adjoint[at] * after, a1 = adjoint[at + 1] * after, a2 = adjoint[at + 2] * after, a3 = adjoint[at + 3] * after;
+              const c0 = comp[at], c1 = comp[at + 1], c2 = comp[at + 2], c3 = comp[at + 3];
+              const dCov = a3 * (1 - c3) - (c0 * a0 + c1 * a1 + c2 * a2);
+              b5 += a0 * kern; b6 += a1 * kern; b7 += a2 * kern; b8 += dCov * kern;
+              if (slope) {
+                // Kernel derivative per local axis; zero on an axis inside its core.
+                const dKernel = a0 * cr + a1 * cg + a2 * cb + dCov * ca, sd = slope / dist;
+                const dux = ex > 0 ? -sd * qx * irx : 0, duy = ey > 0 ? -sd * qy * iry : 0;
+                const dHalfX = -su * dux, dHalfY = -sv * duy;
+                const dRampX = su * dux * (1 - ex * irx), dRampY = sv * duy * (1 - ey * iry);
+                b0 -= (c * dux - s * duy) * dKernel;
+                b1 -= (s * dux + c * duy) * dKernel;
+                b4 += (dux * v - duy * u) * dKernel;
+                b2 += 0.5 * sx * (dHalfX + dRampX * limX) * dKernel;
+                b3 += 0.5 * sy * (dHalfY + dRampY * limY) * dKernel;
+                b9 += (dHalfX * halfX + dRampX * rampLenX) * dKernel;
+                b10 += (dHalfY * halfY + dRampY * rampLenY) * dKernel;
+              }
+              comp[at] = c0 * inv + cr * kern;
+              comp[at + 1] = c1 * inv + cg * kern;
+              comp[at + 2] = c2 * inv + cb * kern;
+              comp[at + 3] = c3 * inv + ca * kern;
+              before[q] = logThrough;
             }
-            if (!kern && !slope) continue;
-            const q = row + x, at = q * 4, inv = 1 - kern * ca;
-            const logThrough = before[q] + Math.log(Math.max(inv, 1e-30));
-            const after = Math.exp(trans[q] - logThrough);
-            const a0 = adjoint[at] * after, a1 = adjoint[at + 1] * after, a2 = adjoint[at + 2] * after, a3 = adjoint[at + 3] * after;
-            const dCov = a3 * (1 - comp[at + 3]) - (comp[at] * a0 + comp[at + 1] * a1 + comp[at + 2] * a2);
-            const dKernel = a0 * cr + a1 * cg + a2 * cb + dCov * ca;
-            gr += a0 * kern; gg += a1 * kern; gb += a2 * kern; ga += dCov * kern;
-            if (slope) {
-              // Kernel derivative per local axis; zero on an axis inside its core.
-              const sd = slope / dist;
-              const dux = ex > 0 ? -sd * qx * irx : 0, duy = ey > 0 ? -sd * qy * iry : 0;
-              const dHalfX = -su * dux, dHalfY = -sv * duy;
-              const dRampX = su * dux * (1 - ex * irx), dRampY = sv * duy * (1 - ey * iry);
-              gx -= (c * dux - s * duy) * dKernel;
-              gy -= (s * dux + c * duy) * dKernel;
-              grot += (dux * v - duy * u) * dKernel;
-              gw += 0.5 * sx * (dHalfX + dRampX * limX) * dKernel;
-              gh += 0.5 * sy * (dHalfY + dRampY * limY) * dKernel;
-              gsx += (dHalfX * halfX + dRampX * rampLenX) * dKernel;
-              gsy += (dHalfY * halfY + dRampY * rampLenY) * dKernel;
+            if (!any) continue;
+            if (quantize) {
+              const tile = (by >>> 4) * tilesWide + (bx >>> 4);
+              const base = k * GRAD_COPIES + (tile % GRAD_COPIES) * STRIDE;
+              copies[base + 5] += fixedPoint(f32(f32(b5) * F4));
+              copies[base + 6] += fixedPoint(f32(f32(b6) * F4));
+              copies[base + 7] += fixedPoint(f32(f32(b7) * F4));
+              copies[base + 8] += fixedPoint(f32(f32(b8) * F4));
+              if (b0 || b1 || b2 || b3 || b4 || b9 || b10) {
+                copies[base + 0] += fixedPoint(f32(f32(b0) * F0));
+                copies[base + 1] += fixedPoint(f32(f32(b1) * F1));
+                copies[base + 2] += fixedPoint(f32(f32(b2) * F0));
+                copies[base + 3] += fixedPoint(f32(f32(b3) * F1));
+                copies[base + 4] += fixedPoint(f32(f32(b4) * F4));
+                copies[base + 9] += fixedPoint(f32(f32(b9) * F9));
+                copies[base + 10] += fixedPoint(f32(f32(b10) * F10));
+              }
+            } else {
+              t0 += b0; t1 += b1; t2 += b2; t3 += b3; t4 += b4; t5 += b5; t6 += b6; t7 += b7; t8 += b8; t9 += b9; t10 += b10;
             }
-            comp[at] = comp[at] * inv + cr * kern;
-            comp[at + 1] = comp[at + 1] * inv + cg * kern;
-            comp[at + 2] = comp[at + 2] * inv + cb * kern;
-            comp[at + 3] = comp[at + 3] * inv + ca * kern;
-            before[q] = logThrough;
           }
         }
-        g[k] += gx; g[k + 1] += gy; g[k + 2] += gw; g[k + 3] += gh; g[k + 4] += grot;
-        g[k + 5] += gr; g[k + 6] += gg; g[k + 7] += gb; g[k + 8] += ga; g[k + 9] += gsx; g[k + 10] += gsy;
+        if (!quantize) g.set([t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10], k);
       }
-      return { loss, grad: g };
+      if (bandCopies) return { loss };
+      if (quantize) decodeGradients(p, area, copies, g);
+      if (out) for (let j = 0; j < g.length; j++) out[j] += g[j];
+      return { loss, grad: out || g };
     }
 
-    return { pass, get grad() { return grad; } };
+    return {
+      pass,
+      passCopies(p, n, cap, y0, y1, copies) { return pass(p, n, cap, y0, y1, null, copies); },
+      get grad() { return grad; },
+    };
   }
 
   /* Row ranges for `parts` bands with roughly equal work, estimated from each
-   * splat's bounding box area. */
+   * splat's bounding box area. Boundaries fall on even rows so upstream's
+   * 2 × 2 gradient blocks are never split. */
   function balanceRows(p, n, width, height, cap, parts) {
     const cost = new Float64Array(height + 1);
     for (let i = 0; i < n; i++) {
@@ -515,7 +738,7 @@ const SplatCore = (() => {
     let acc = 0, next = total / parts;
     for (let y = 0; y < height && bounds.length < parts; y++) {
       acc += rows[y];
-      if (acc >= next) { bounds.push(y + 1); next = total * bounds.length / parts; }
+      if (acc >= next) { bounds.push(Math.min(height, (y + 2) & ~1)); next = total * bounds.length / parts; }
     }
     while (bounds.length < parts) bounds.push(height);
     bounds.push(height);
@@ -524,17 +747,24 @@ const SplatCore = (() => {
     return out;
   }
 
+  /* CPU fitter. `target`, `params` and render() use the site frame (y down);
+   * internally everything runs in upstream's frame (see flipRows), so `params`
+   * is a copy refreshed after every step. `frameTarget` and gradient hooks
+   * (band helpers) use the internal frame. */
   function createFitter(target, width, height, params, background, options = {}) {
     const n = params.length / STRIDE, N = width * height, cap = rampCap(height);
-    const p = params, lr = { ...LR, ...(options.lr || {}) };
-    const weights = options.weights || null; // Float64Array(N), already shaped
+    const host = params, lr = { ...LR, ...(options.lr || {}) };
+    const tgt = flipRows(target, width, height, 4);
+    const weights = options.weights ? flipRows(options.weights, width, height, 1) : null; // already shaped
+    const p = flipParams(params, n, height, new Float64Array(params.length));
+    const sync = () => flipParams(p, n, height, host);
     const m1 = new Float64Array(n * STRIDE), m2 = new Float64Array(n * STRIDE);
     const raw = new Float64Array(STRIDE), rg = new Float64Array(STRIDE);
     const scratch = {};
-    const band = createBand(target, width, height, weights, background);
+    const band = createBand(tgt, width, height, weights, background);
     let lastLoss = NaN;
 
-    function forward() { return render(p, n, width, height, background, cap, scratch).pixels; }
+    function forward() { return render(p, n, width, height, background, cap, scratch, -TEXEL).pixels; }
     function localGradient() { return band.pass(p, n, cap, 0, height); }
 
     const logit = (x) => { const v = clamp(x, LOGIT_EPS, 1 - LOGIT_EPS); return Math.log(v / (1 - v)); };
@@ -543,6 +773,7 @@ const SplatCore = (() => {
     const sizeFloor = lr.scale === 0 ? LOGIT_EPS : 2 * cap;
     const minRaw = [0.5, 0.5, Math.log(sizeFloor), Math.log(sizeFloor), -Infinity, -10, -10, -10, -10, -10, -10];
     const maxRaw = [width - 0.5, height - 0.5, LN_SIZE_MAX, LN_SIZE_MAX, Infinity, 10, 10, 10, 10, 10, 10];
+    // Internal frame gradient (y and rotation mirrored).
     function adam(grad, lrScale) {
       for (let i = 0; i < n; i++) {
         const k = i * STRIDE, a = p[k + 8];
@@ -581,13 +812,15 @@ const SplatCore = (() => {
       let loss = 0;
       for (let q = 0; q < N; q++) {
         const o = q * 4, w = weights ? weights[q] : 1;
-        const br = pixels[o] - target[o], bgg = pixels[o + 1] - target[o + 1], bb = pixels[o + 2] - target[o + 2];
-        const da = target[o + 3] - pixels[o + 3], wr = br + da, wg = bgg + da, wb = bb + da;
+        const br = pixels[o] - tgt[o], bgg = pixels[o + 1] - tgt[o + 1], bb = pixels[o + 2] - tgt[o + 2];
+        const da = tgt[o + 3] - pixels[o + 3], wr = br + da, wg = bgg + da, wb = bb + da;
         loss += (br * br + bgg * bgg + bb * bb + wr * wr + wg * wg + wb * wb) * norm * w;
       }
       return loss;
     }
 
+    /* Upstream redistribute_cells/select/move/sort, in the internal frame.
+     * Cell sums and boundaries use f32 like the WGSL passes. */
     function redistribute(cellSize, moveCount, splatSize, seed) {
       const pixels = forward();
       const gw = Math.ceil(width / cellSize), gh = Math.ceil(height / cellSize), cells = gw * gh;
@@ -597,38 +830,38 @@ const SplatCore = (() => {
         for (let y = cy * cellSize; y < Math.min(height, (cy + 1) * cellSize); y++)
           for (let x = cx * cellSize; x < Math.min(width, (cx + 1) * cellSize); x++) {
             const q = y * width + x, o = q * 4, w = weights ? weights[q] : 1;
-            const br = pixels[o] - target[o], bgg = pixels[o + 1] - target[o + 1], bb = pixels[o + 2] - target[o + 2];
-            const da = target[o + 3] - pixels[o + 3], wr = br + da, wg = bgg + da, wb = bb + da;
-            const l = (br * br + bgg * bgg + bb * bb + wr * wr + wg * wg + wb * wb) / 6 * w;
+            const br = pixels[o] - tgt[o], bgg = pixels[o + 1] - tgt[o + 1], bb = pixels[o + 2] - tgt[o + 2];
+            const da = tgt[o + 3] - pixels[o + 3], wr = br + da, wg = bgg + da, wb = bb + da;
+            const l = f32((br * br + bgg * bgg + bb * bb + wr * wr + wg * wg + wb * wb) / 6 * w);
             if (l > peak) { peak = l; hotIdx = q; }
           }
         cellPeak[cx + cy * gw] = peak; hot[cx + cy * gw] = hotIdx;
       }
       // Donor threshold from a loss histogram, then an inverse CDF for destinations.
       let total = 0, peak = 0;
-      for (let i = 0; i < cells; i++) { total += cellPeak[i]; peak = Math.max(peak, cellPeak[i]); }
-      const binScale = peak > 0 ? (BINS - 1) / peak : 0, hist = new Uint32Array(BINS);
-      for (let i = 0; i < cells; i++) hist[Math.min(Math.floor(cellPeak[i] * binScale), BINS - 1)]++;
+      for (let i = 0; i < cells; i++) { total = f32(total + cellPeak[i]); peak = Math.max(peak, cellPeak[i]); }
+      const binScale = peak > 0 ? f32((BINS - 1) / peak) : 0, hist = new Uint32Array(BINS);
+      for (let i = 0; i < cells; i++) hist[Math.min(Math.floor(f32(cellPeak[i] * binScale)), BINS - 1)]++;
       let below = 0, bin = 0;
       while (bin + 1 < BINS) { if (below + hist[bin] > moveCount) break; below += hist[bin]; bin++; }
-      const frac = clamp((moveCount - below) / Math.max(hist[bin], 1), 0, 1);
-      const lo = bin / Math.max(binScale, 1e-20), hi = (bin + 1) / Math.max(binScale, 1e-20);
+      const frac = clamp(f32(f32(moveCount - below) / Math.max(hist[bin], 1)), 0, 1);
+      const lo = f32(bin / Math.max(binScale, f32(1e-20))), hi = f32((bin + 1) / Math.max(binScale, f32(1e-20)));
       const cdf = new Uint32Array(INVERSE_CDF_SIZE);
       let cum = 0, ci = 0;
       for (let slot = 0; slot < INVERSE_CDF_SIZE; slot++) {
-        const goal = total * slot / (INVERSE_CDF_SIZE - 1);
-        while (ci + 1 < cells) { if (cum + cellPeak[ci] >= goal) break; cum += cellPeak[ci]; ci++; }
+        const goal = f32(f32(total * slot) / (INVERSE_CDF_SIZE - 1));
+        while (ci + 1 < cells) { if (f32(cum + cellPeak[ci]) >= goal) break; cum = f32(cum + cellPeak[ci]); ci++; }
         cdf[slot] = ci;
       }
       let moved = 0;
       const isMoved = new Uint8Array(n);
       for (let i = 0; i < n; i++) {
         const k = i * STRIDE, x = p[k], y = p[k + 1];
-        let move = !(x >= 0 && y >= 0 && x < width && y < height);
+        let move = !(x >= 0 && y >= 0 && x < width && y < height); // NaN only: Adam clamps centres
         if (!move) {
           const sxp = Math.floor(clamp(x, 0.5, width - 0.5)), syp = Math.floor(clamp(y, 0.5, height - 0.5));
           const extent = Math.sqrt(p[k + 2] * p[k + 9] * p[k + 3] * p[k + 10]);
-          const cover = smoothstep(0.5, 1.5, extent) * smoothstep(0, 0.01, p[k + 8]) * smoothstep(0, 0.05, target[(syp * width + sxp) * 4 + 3]);
+          const cover = smoothstep(0.5, 1.5, extent) * smoothstep(0, 0.01, p[k + 8]) * smoothstep(0, 0.05, tgt[(syp * width + sxp) * 4 + 3]);
           move = hash(i, 7) < 1 - cover;
         }
         if (!move) {
@@ -638,13 +871,13 @@ const SplatCore = (() => {
         if (!move) continue;
         const slot = Math.min(Math.floor(hash(i, 101) * (INVERSE_CDF_SIZE - 1)), INVERSE_CDF_SIZE - 1);
         const q = hot[cdf[slot]];
-        const dx = clamp(q % width + 0.5 + (hash(i, 131) - 0.5) * cellSize, 0.5, width - 0.5);
-        const dy = clamp(Math.floor(q / width) + 0.5 - (hash(i, 137) - 0.5) * cellSize, 0.5, height - 0.5);
+        const dx = clamp(f32(f32(q % width + 0.5) + f32((hash(i, 131) - 0.5) * cellSize)), 0.5, width - 0.5);
+        const dy = clamp(f32(f32(Math.floor(q / width) + 0.5) + f32((hash(i, 137) - 0.5) * cellSize)), 0.5, height - 0.5);
         const size = Math.max(splatSize, sizeFloor);
         const d = (Math.floor(dy) * width + Math.floor(dx)) * 4;
         p[k] = dx; p[k + 1] = dy; p[k + 2] = size; p[k + 3] = size; p[k + 4] = 0;
-        p[k + 5] = target[d]; p[k + 6] = target[d + 1]; p[k + 7] = target[d + 2]; p[k + 8] = target[d + 3];
-        p[k + 9] = splatSize / size; p[k + 10] = splatSize / size;
+        p[k + 5] = tgt[d]; p[k + 6] = tgt[d + 1]; p[k + 7] = tgt[d + 2]; p[k + 8] = tgt[d + 3];
+        p[k + 9] = f32(splatSize / size); p[k + 10] = p[k + 9];
         m1.fill(0, k, k + STRIDE); m2.fill(0, k, k + STRIDE);
         isMoved[i] = 1; moved++;
       }
@@ -659,14 +892,15 @@ const SplatCore = (() => {
           order.forEach((from, to) => a.set(copy.subarray(from * STRIDE, from * STRIDE + STRIDE), to * STRIDE));
         }
       }
+      sync();
       return moved;
     }
 
     /* Runs `iters` steps like upstream Learner::run. `gradient(p)` may return
      * a promise (threaded bands); `hooks.each(iter)` returning false stops;
      * `hooks.annealTo` cosine-anneals the learning rate down to that factor.
-     * Unlike upstream, no redistribution happens after the final step, so
-     * every moved splat still gets fitted. */
+     * A redistribution due after the final step only happens with
+     * `hooks.finalMove` (a later phase will fit the moved splats). */
     async function run(iters, lrScale, every, seed, hooks = {}) {
       const gradient = hooks.gradient || localGradient;
       for (let iter = 0; iter < iters; iter++) {
@@ -674,9 +908,8 @@ const SplatCore = (() => {
         if (out && typeof out.then === "function") out = await out;
         lastLoss = out.loss;
         adam(out.grad, annealed(lrScale, hooks.annealTo, iter, iters));
-        if (every > 0 && iter > 0 && iter % every === 0 && iter + 1 < iters) {
-          redistribute(...redistribution(width, height, n, iter, iters, seed));
-        }
+        if (moveDue(iter, iters, every, hooks.finalMove)) redistribute(...redistribution(width, height, n, iter, iters, seed));
+        else sync();
         if (hooks.each) {
           let keep = hooks.each(iter + 1);
           if (keep && typeof keep.then === "function") keep = await keep;
@@ -686,29 +919,38 @@ const SplatCore = (() => {
       return true;
     }
 
-    function step(lrScale = 1) { const out = localGradient(); lastLoss = out.loss; adam(out.grad, lrScale); return lastLoss; }
+    function step(lrScale = 1) { const out = localGradient(); lastLoss = out.loss; adam(out.grad, lrScale); sync(); return lastLoss; }
 
     return {
-      params: p, count: n, width, height, background, cap,
-      step, run, redistribute, adam,
-      render: forward,
+      params: host, count: n, width, height, background, cap, frameTarget: tgt,
+      step, run, redistribute, sync,
+      adam(grad, lrScale) { adam(grad, lrScale); sync(); },
+      render: () => flipRows(forward(), width, height, 4),
       loss: () => lossOf(forward()),
-      _gradient: (index) => localGradient().grad[index],
+      // Site-frame gradient of one parameter.
+      _gradient: (index) => localGradient().grad[index] * (index % STRIDE === 1 || index % STRIDE === 4 ? -1 : 1),
       get lastLoss() { return lastLoss; },
     };
   }
 
-  /* Learning rate at `iter` of `iters`, cosine-annealed to `annealTo`. */
-  function annealed(lrScale, annealTo, iter, iters) {
-    if (annealTo == null) return lrScale;
-    const c = 0.5 * (1 + Math.cos(Math.PI * iter / iters));
-    return lrScale * (annealTo + (1 - annealTo) * c);
+  /* Whether upstream's scheduler redistributes after step `iter`. */
+  function moveDue(iter, iters, every, finalMove) {
+    return every > 0 && iter > 0 && iter % every === 0 && (iter + 1 < iters || !!finalMove);
   }
 
-  /* Upstream's default fit: the main phase redistributing every `every`
-   * steps, then a refine phase without redistribution and with the learning
-   * rate annealed to REFINE_LR. `steps` is the total, split in half.
-   * hooks.each sees the overall step number. */
+  /* Learning rate at `iter` of `iters`, cosine-annealed to `annealTo` (f32,
+   * as upstream's scheduler). */
+  function annealed(lrScale, annealTo, iter, iters) {
+    if (annealTo == null) return lrScale;
+    const min = f32(annealTo), t = f32(iter / iters);
+    const c = f32(0.5 * f32(1 + f32(Math.cos(f32(f32(Math.PI) * t)))));
+    return f32(lrScale * f32(min + f32(f32(1 - min) * c)));
+  }
+
+  /* Upstream's default fit (learn binary): the main phase redistributing
+   * every `every` steps, then a refine phase without redistribution and with
+   * the learning rate annealed to REFINE_LR. `steps` is the total, split in
+   * half. hooks.each sees the overall step number. */
   async function fit(fitter, steps, every, seed, hooks = {}) {
     const refine = Math.floor(steps / 2), phases = [[steps - refine, every, null], [refine, 0, REFINE_LR]];
     let done = 0;
@@ -716,7 +958,8 @@ const SplatCore = (() => {
       if (!iters) continue;
       const offset = done;
       const each = hooks.each && ((iter) => hooks.each(offset + iter));
-      if (await fitter.run(iters, 1, phaseEvery, seed, { ...hooks, annealTo, each }) === false) return false;
+      const finalMove = done === 0 && refine > 0;
+      if (await fitter.run(iters, 1, phaseEvery, seed, { ...hooks, annealTo, each, finalMove }) === false) return false;
       done += iters;
     }
     return true;
@@ -818,7 +1061,7 @@ const SplatCore = (() => {
 
   return {
     REF_HEIGHT, RAMP_CAP, ASSET, BACKGROUND_ASSET, STRIDE, LR, REDISTRIBUTE_EVERY, REFINE_LR, TEXEL,
-    rng, redistribution, rampCap, annealed, fit, render, toRGBA8, premultiply, downsample, initialize, createFitter, createBand, balanceRows, shapeWeights,
+    GRAD_COPIES, decodeGradients, stdRng, flipRows, flipParams, paramsToIr, moveDue, redistribution, rampCap, annealed, fit, render, toRGBA8, premultiply, downsample, initialize, createFitter, createBand, balanceRows, shapeWeights,
     toElements, backgroundElement, fromElements, renderElements, toIr, isSplat, colorOf, hash, profile: (t) => { const u = clamp(t, 0, 1); return u * (0.5 + u * (1.5 - u)); },
   };
 })();

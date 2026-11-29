@@ -39,6 +39,25 @@ test("single opaque splat fills its core and fades out", () => {
   assert.strictEqual(at(28, 16), 0, "outside x is empty");
 });
 
+test("StdRng reproduces rand 0.10's ChaCha12 test vector", () => {
+  const key = new Uint32Array(new Uint8Array([1, 0, 0, 0, 23, 0, 0, 0, 200, 1, 0, 0, 210, 30, 0, 0, ...new Array(16).fill(0)]).buffer);
+  const r = Core.stdRng(0, key), lo = r.next(), hi = r.next();
+  assert.strictEqual(((BigInt(hi) << 32n) | BigInt(lo)).toString(), "10719222850664546238");
+  const a = Core.stdRng(7), b = Core.stdRng(7);
+  for (let i = 0; i < 100; i++) { const x = a.range(1000); assert.ok(x >= 0 && x < 1000 && x === b.range(1000)); }
+});
+
+test("the fitter's upstream frame renders like the site renderer", () => {
+  const W = 21, H = 19, bg = [0.1, 0.2, 0.3, 1];
+  const p = new Float64Array([6.3, 5.2, 9, 5, 0.4, 0.5, 0.1, 0.2, 0.7, 1, 0.8, 13.1, 12.7, 7, 11, -0.9, 0.1, 0.4, 0.3, 0.6, 0.9, 1.2]);
+  const f = Core.createFitter(new Float64Array(W * H * 4), W, H, p.slice(), bg);
+  const a = f.render(), b = Core.render(p, 2, W, H, bg, Core.rampCap(H)).pixels;
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+  assert.ok(worst < 1e-12, "render difference " + worst);
+  assert.deepStrictEqual(Array.from(f.params), Array.from(p), "params round trip exactly");
+});
+
 test("redistribution puts moved splats on top in order", () => {
   const W = 32, H = 32;
   const target = Core.premultiply(image(W, H, (x, y) => [x * 8, y * 8, 60, 255]));
@@ -61,15 +80,57 @@ test("small splats preserve their extent at initialization and redistribution", 
   for (const fixedScale of [false, true]) {
     const init = Core.initialize(target, W, H, count, 1, fixedScale);
     const p = init.params, size = fixedScale ? extent : 2 * Core.rampCap(H);
-    assert.strictEqual(p[2], size);
-    assert.strictEqual(p[2] * p[9], extent);
-    const f = Core.createFitter(target, W, H, p, init.background, fixedScale ? { lr: { scale: 0 } } : {});
+    // Upstream rounds through f32, so the visible extent is exact to f32 precision.
+    const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6 * b, what + ": " + a + " vs " + b);
+    near(p[2], size, "raw size");
+    near(p[2] * p[9], extent, "extent");
     p[8] = 0; // force a low-coverage donor
+    const f = Core.createFitter(target, W, H, p, init.background, fixedScale ? { lr: { scale: 0 } } : {});
     assert.ok(f.redistribute(2, 1, extent, 1) > 0);
     const last = (count - 1) * Core.STRIDE;
-    assert.strictEqual(p[last + 2], size);
-    assert.strictEqual(p[last + 2] * p[last + 9], extent);
+    near(p[last + 2], size, "moved raw size");
+    near(p[last + 2] * p[last + 9], extent, "moved extent");
   }
+});
+
+test("thin splat takes the native step when a tile gradient overflows i32", () => {
+  const w = 16, h = 16, target = new Float64Array(w * h * 4), bg = [0, 0, 0, 0];
+  const p = Float64Array.from([8, 7.68, 15, 2, 0, .8, .8, .8, .9, 1, .5]);
+  const f = Core.createFitter(target, w, h, p, bg);
+  f.step();
+  // Native learn --reuse, one step with the same splat and transparent image.
+  assert.ok(Math.abs(p[1] - 7.344592) < 1e-5, "site-frame y = " + p[1]);
+
+  // Orient the thin splat to span both bands in the same tile. Their raw
+  // copies must wrap together before Adam sees the gradient.
+  const vertical = Float64Array.from([8.32, 8, 2, 15, 0, .8, .8, .8, .9, .5, 1]);
+  const band = Core.createBand(target, w, h, null, bg), cap = Core.rampCap(h);
+  const whole = band.pass(vertical, 1, cap, 0, h).grad.slice();
+  const partial = [0, 8].map(y => {
+    const copies = new Int32Array(Core.STRIDE * Core.GRAD_COPIES);
+    band.passCopies(vertical, 1, cap, y, y + 8, copies);
+    return copies;
+  });
+  assert.ok(Math.abs(partial[0][0] + partial[1][0]) > 0x7fffffff, "split bands exercise overflow");
+  const merged = partial[0].map((v, i) => v + partial[1][i]);
+  assert.deepStrictEqual(Core.decodeGradients(vertical, w * h, merged, new Float64Array(Core.STRIDE)), whole);
+
+  // The two vertical tiles use different native copies. Their combined
+  // positive sum exceeds i32, so wrapping again on reduction reverses x.
+  const tall = Float64Array.from([8.22, 16, 2, 20, 0, .8, .8, .8, .9, .5, 1]);
+  Core.createFitter(new Float64Array(16 * 32 * 4), 16, 32, tall, bg).step();
+  assert.ok(Math.abs(tall[0] - 7.8845904) < 1e-5, "two-tile native x = " + tall[0]);
+});
+
+test("downsampling preserves an opaque background through fitting and export", async () => {
+  const w = 100, h = 79, rgba = new Uint8ClampedArray(w * h * 4).fill(255);
+  const fit = () => processSplat(rgba, w, h, { num_primitives: 1, splat_iterations: 1, splat_resolution: 32 });
+  const result = await fit();
+  assert.deepStrictEqual(result.config.training_size, { width: 32, height: 25 });
+  assert.deepStrictEqual(SplatExport.jsonPayload(result).background, [1, 1, 1, 1]);
+  assert.ok(new Uint8ClampedArray(result.preview_rgba).every((v, i) => i % 4 !== 3 || v === 255));
+  rgba[3] = 254;
+  assert.strictEqual(SplatExport.jsonPayload(await fit()).background[3], 0, "genuine transparency survives");
 });
 
 test("a clamped Adam parameter responds immediately to an inward gradient", () => {
@@ -87,7 +148,7 @@ test("a clamped Adam parameter responds immediately to an inward gradient", () =
 test("refine phase anneals the learning rate to 0.1", async () => {
   assert.strictEqual(Core.annealed(1, null, 5, 10), 1);
   assert.strictEqual(Core.annealed(2, 0.1, 0, 100), 2);
-  assert.ok(Math.abs(Core.annealed(1, 0.1, 50, 100) - 0.55) < 1e-12);
+  assert.ok(Math.abs(Core.annealed(1, 0.1, 50, 100) - 0.55) < 1e-6, "f32 like upstream");
   const calls = [];
   const fake = { run: async (iters, lr, every, seed, hooks) => { calls.push([iters, every, hooks.annealTo]); for (let i = 1; i <= iters; i++) hooks.each(i); return true; } };
   const seen = [];
@@ -115,8 +176,8 @@ test("analytic gradients match finite differences", () => {
   for (let i = 0; i < 30; i++) f.step(0.3);
   // Bands must add up to the full-image gradient.
   const n = 2, whole = Core.createBand(target, W, H, null, bg).pass(base, n, Core.rampCap(H), 0, H);
-  const top = Core.createBand(target, W, H, null, bg).pass(base, n, Core.rampCap(H), 0, 7);
-  const bottom = Core.createBand(target, W, H, null, bg).pass(base, n, Core.rampCap(H), 7, H);
+  const top = Core.createBand(target, W, H, null, bg).pass(base, n, Core.rampCap(H), 0, 8);
+  const bottom = Core.createBand(target, W, H, null, bg).pass(base, n, Core.rampCap(H), 8, H);
   assert.ok(Math.abs(top.loss + bottom.loss - whole.loss) < 1e-12, "band losses add up");
   for (let j = 0; j < n * Core.STRIDE; j++) assert.ok(Math.abs(top.grad[j] + bottom.grad[j] - whole.grad[j]) < 1e-9 * Math.max(1, Math.abs(whole.grad[j])), "band gradients add up at " + j);
   const after = f.loss();
@@ -139,7 +200,7 @@ test("training can move a splat toward error just beyond its visible edge", () =
   const target = Core.render(params, 1, W, H, bg, 2).pixels;
   assert.strictEqual(target[q * 4], 0);
   target[q * 4] = target[q * 4 + 3] = 1;
-  const { grad } = Core.createBand(target, W, H, null, bg).pass(params, 1, 2, 0, H);
+  const { grad } = Core.createBand(target, W, H, null, bg, Core.TEXEL).pass(params, 1, 2, 0, H);
   assert.ok(grad[0] < 0, "descent moves the rectangle right");
   assert.strictEqual(grad[5], 0, "an invisible sample contributes no colour gradient");
 });

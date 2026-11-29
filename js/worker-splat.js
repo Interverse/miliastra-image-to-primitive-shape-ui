@@ -8,7 +8,7 @@
  * helper workers; with cross-origin isolation they share memory, otherwise
  * the parameters and gradients are copied. One thread runs everything inline. */
 "use strict";
-if (typeof importScripts === "function") importScripts("splat-core.js?v=6", "splat-gpu.js?v=3");
+if (typeof importScripts === "function") importScripts("splat-core.js?v=8", "splat-gpu.js?v=4");
 const Core = typeof SplatCore !== "undefined" ? SplatCore : require("./splat-core.js");
 const Gpu = typeof SplatGpu !== "undefined" ? SplatGpu : null;
 
@@ -50,7 +50,7 @@ function buildResult(params, count, background, fw, fh, width, height, config, t
 let bandSource = null;
 async function bandUrl() {
   if (!bandSource) {
-    const [core, band] = await Promise.all(["splat-core.js?v=6", "worker-splat-band.js?v=6"].map(async (path) => {
+    const [core, band] = await Promise.all(["splat-core.js?v=8", "worker-splat-band.js?v=8"].map(async (path) => {
       const response = await fetch(path);
       if (!response.ok) throw new Error("Could not load " + path);
       return response.text();
@@ -65,13 +65,13 @@ async function bandUrl() {
 async function createPool(target, width, height, background, cap, n, threads) {
   if (!(threads > 1) || typeof Worker === "undefined" || typeof importScripts !== "function") return null;
   const shared = typeof SharedArrayBuffer !== "undefined" && self.crossOriginIsolated === true;
-  const size = n * Core.STRIDE;
+  const size = n * Core.STRIDE, copySize = size * Core.GRAD_COPIES;
   let targetBuffer = target.buffer, params = null, grads = null;
   if (shared) {
     targetBuffer = new SharedArrayBuffer(target.byteLength);
     new Float64Array(targetBuffer).set(target);
     params = new Float64Array(new SharedArrayBuffer(size * 8));
-    grads = new Float64Array(new SharedArrayBuffer(size * 8 * threads));
+    grads = new Int32Array(new SharedArrayBuffer(copySize * 4 * threads));
   }
   const workers = [];
   try {
@@ -90,7 +90,7 @@ async function createPool(target, width, height, background, cap, n, threads) {
     workers.forEach((worker) => worker.terminate());
     return null;
   }
-  const total = new Float64Array(size);
+  const copies = new Int32Array(copySize), total = new Float64Array(size);
   let id = 0;
   const gradient = (p) => {
     const bands = Core.balanceRows(p, n, width, height, cap, threads), callId = ++id;
@@ -101,14 +101,14 @@ async function createPool(target, width, height, background, cap, n, threads) {
       worker.postMessage(shared ? { cmd: "pass", id: callId, y0: bands[i][0], y1: bands[i][1] }
         : { cmd: "pass", id: callId, y0: bands[i][0], y1: bands[i][1], params: p.slice().buffer });
     }))).then((replies) => {
-      total.fill(0);
+      copies.fill(0);
       let loss = 0;
       replies.forEach((reply, i) => {
         loss += reply.loss;
-        const g = shared ? grads.subarray(i * size, (i + 1) * size) : new Float64Array(reply.grad);
-        for (let j = 0; j < size; j++) total[j] += g[j];
+        const g = shared ? grads.subarray(i * copySize, (i + 1) * copySize) : new Int32Array(reply.grad);
+        for (let j = 0; j < copySize; j++) copies[j] += g[j];
       });
-      return { loss, grad: total };
+      return { loss, grad: Core.decodeGradients(p, width * height, copies, total) };
     });
   };
   gradient.close = () => workers.forEach((worker) => worker.terminate());
@@ -141,8 +141,9 @@ async function processSplat(rgba, width, height, config = {}, hooks = {}) {
       console.warn("[splat] WebGPU unavailable, fitting on the CPU:", error.message || error);
     }
   }
-  const pool = fitter ? null : await createPool(target, fw, fh, init.background, Core.rampCap(fh), count, Math.floor(Number(config.splat_threads) || 1));
   if (!fitter) fitter = Core.createFitter(target, fw, fh, init.params, init.background);
+  // Band helpers work on the CPU fitter's internal (upstream, y-up) frame.
+  const pool = fitter.frameTarget ? await createPool(fitter.frameTarget, fw, fh, init.background, Core.rampCap(fh), count, Math.floor(Number(config.splat_threads) || 1)) : null;
   const meta = { iterations, resolution, backend: fitter.backend || "cpu" };
   const build = async () => {
     if (fitter.sync) await fitter.sync();

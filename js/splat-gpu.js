@@ -11,7 +11,10 @@
  * the skipped iterations are replayed. Same parameters, loss, Adam and
  * redistribution schedule as SplatCore.createFitter, which remains the CPU
  * path. Loss weights, when given, sit after the reference in one buffer so
- * the backward pass stays within 8 storage buffers. */
+ * the backward pass stays within 8 storage buffers. Like SplatCore.createFitter,
+ * the GPU works in upstream's frame (rows bottom to top, rotation
+ * counter-clockwise), so tiles, gradient blocks and redistribution cells match
+ * native mw_splat; uploads and readbacks convert from and to the site frame. */
 "use strict";
 const SplatGpu = (() => {
   const STRIDE = 11, TILE = 16, WG = 256, GRAD_COPIES = 8, CDF = 1 << 14, IN_FLIGHT = 4;
@@ -37,9 +40,9 @@ struct RedistributeState { boundary_lo: f32, boundary_hi: f32, boundary_frac: f3
 fn splat_rot(cache: SplatCache) -> mat2x2f { return mat2x2f(cache.cos, cache.sin, -cache.sin, cache.cos); }
 fn profile(t: f32) -> f32 { let u = clamp(t, 0.0, 1.0); return u * (0.5 + u * (1.5 - u)); }
 fn d_profile(t: f32) -> f32 { let u = clamp(t, 0.0, 1.0); return 0.5 + 3.0 * u * (1.0 - u); }
-// Two texels (of 256) towards +x/+y of the y-down local frame, like the game's
-// texture (upstream: vec2(1/256, -1/256) twice with y up).
-const TEXEL: f32 = 0.0078125;
+// Two texels (of 256) off centre, like the game's texture (upstream:
+// TEXTURE_OFFSET = vec2(1/256, -1/256), applied twice, in its y-up frame).
+const TEXEL: vec2f = vec2f(0.0078125, -0.0078125);
 fn sample_kernel(splat: Splat, cache: SplatCache, px: vec2f) -> f32 {
   let uv = transpose(splat_rot(cache)) * (px - splat.pos);
   if !all(abs(uv) <= cache.core + cache.ramp) { return 0.0; }
@@ -609,7 +612,7 @@ fn main(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) wg_nu
   if !should_move { splats[splat_idx].order = splat_idx; return; }
   let slot = min(u32(redistribute_hash(splat_idx, 101u) * f32(INVERSE_CDF_SIZE - 1u)), INVERSE_CDF_SIZE - 1u);
   let hot = sampling_cells[inverse_cdf[slot]].hot_px_idx;
-  let jitter = vec2f(redistribute_hash(splat_idx, 131u) - 0.5, 0.5 - redistribute_hash(splat_idx, 137u));
+  let jitter = vec2f(redistribute_hash(splat_idx, 131u), redistribute_hash(splat_idx, 137u)) - vec2f(0.5);
   let destination = clamp(vec2f(vec2u(hot % info.stride, hot / info.stride)) + 0.5 + jitter * f32(imm.cell_size), vec2f(0.5), vec2f(info.dims) - 0.5);
   let color = reference[u32(destination.y) * info.stride + u32(destination.x)];
   let size = select(max(imm.splat_size, 2.0 * info.ramp_cap), imm.splat_size, info.lr_scale == 0.0);
@@ -662,7 +665,7 @@ fn main(@builtin(local_invocation_index) lii: u32) {
   class Learner {
     constructor(dev, target, width, height, params, background, options) {
       const n = params.length / STRIDE;
-      Object.assign(this, { dev, width, height, background, count: n, lost: null });
+      Object.assign(this, { dev, width, height, background, count: n, lost: null, core: options.core });
       this.cap = options.cap;
       dev.lost.then((info) => { this.lost = info; });
       this.tiles = [Math.ceil(width / TILE), Math.ceil(height / TILE)];
@@ -691,10 +694,12 @@ fn main(@builtin(local_invocation_index) lii: u32) {
       const lr = options.lr;
       [lr.position, lr.size, lr.rotation, lr.color, lr.alpha, lr.scale].forEach((v, i) => info.setFloat32(56 + i * 4, v, true));
       dev.queue.writeBuffer(this.b.info, 0, info.buffer);
-      // Reference RGBA, then the loss weight of each pixel in .x of a second block.
+      // Reference RGBA, then the loss weight of each pixel in .x of a second
+      // block, both with rows bottom to top.
       const ref = new Float32Array(N * 8);
-      ref.set(target);
-      for (let q = 0; q < N; q++) ref[N * 4 + q * 4] = options.weights ? options.weights[q] : 1;
+      ref.set(options.core.flipRows(target, width, height, 4));
+      const weights = options.weights ? options.core.flipRows(options.weights, width, height, 1) : null;
+      for (let q = 0; q < N; q++) ref[N * 4 + q * 4] = weights ? weights[q] : 1;
       dev.queue.writeBuffer(this.b.reference, 0, ref);
       this.writeSplats(params);
       this.pipelines = {};
@@ -717,9 +722,9 @@ fn main(@builtin(local_invocation_index) lii: u32) {
     writeSplats(p) {
       const out = new Float32Array(this.count * 12);
       for (let i = 0, k = 0; i < out.length; i += 12, k += STRIDE) {
-        out[i] = p[k]; out[i + 1] = p[k + 1]; out[i + 2] = p[k + 2]; out[i + 3] = p[k + 3];
+        out[i] = p[k]; out[i + 1] = this.height - p[k + 1]; out[i + 2] = p[k + 2]; out[i + 3] = p[k + 3];
         out[i + 4] = p[k + 5]; out[i + 5] = p[k + 6]; out[i + 6] = p[k + 7]; out[i + 7] = p[k + 8];
-        out[i + 8] = p[k + 9]; out[i + 9] = p[k + 10]; out[i + 10] = p[k + 4];
+        out[i + 8] = p[k + 9]; out[i + 9] = p[k + 10]; out[i + 10] = -p[k + 4];
       }
       this.dev.queue.writeBuffer(this.b.splats, 0, out);
     }
@@ -870,12 +875,12 @@ fn main(@builtin(local_invocation_index) lii: u32) {
     }
     async pixels() {
       await this.renderOnly();
-      return new Float32Array(await this.read(this.b.pixels, this.width * this.height * 16));
+      return this.core.flipRows(new Float32Array(await this.read(this.b.pixels, this.width * this.height * 16)), this.width, this.height, 4);
     }
     async readParams(out) {
       const raw = new Float32Array(await this.read(this.b.splats, this.count * SPLAT_BYTES));
       for (let i = 0, k = 0; k < out.length; i += 12, k += STRIDE) {
-        out[k] = raw[i]; out[k + 1] = raw[i + 1]; out[k + 2] = raw[i + 2]; out[k + 3] = raw[i + 3]; out[k + 4] = raw[i + 10];
+        out[k] = raw[i]; out[k + 1] = this.height - raw[i + 1]; out[k + 2] = raw[i + 2]; out[k + 3] = raw[i + 3]; out[k + 4] = -raw[i + 10];
         out[k + 5] = raw[i + 4]; out[k + 6] = raw[i + 5]; out[k + 7] = raw[i + 6]; out[k + 8] = raw[i + 7];
         out[k + 9] = raw[i + 8]; out[k + 10] = raw[i + 9];
       }
@@ -897,18 +902,18 @@ fn main(@builtin(local_invocation_index) lii: u32) {
     const dev = await device();
     if (!dev) return null;
     const cap = Core.rampCap(height), n = params.length / STRIDE;
-    const learner = new Learner(dev, target, width, height, params, background, { cap, weights: options.weights || null, lr: { ...Core.LR, ...(options.lr || {}) } });
+    const learner = new Learner(dev, target, width, height, params, background, { core: Core, cap, weights: options.weights || null, lr: { ...Core.LR, ...(options.lr || {}) } });
     try { await learner.ready(); } catch (error) { learner.destroy(); throw error; }
     const host = Float64Array.from(params);
     let lastLoss = NaN;
 
     /* Learner::run, replaying iterations skipped by a bin overflow. As in the
-     * CPU fitter, nothing moves after the final step. */
+     * CPU fitter, a move due after the final step needs hooks.finalMove. */
     async function run(iters, lrScale, every, seed, hooks = {}) {
       let iter = 0;
       while (iter < iters) {
         await learner.step(iter, Core.annealed(lrScale, hooks.annealTo, iter, iters));
-        const due = every > 0 && iter > 0 && iter % every === 0 && iter + 1 < iters;
+        const due = Core.moveDue(iter, iters, every, hooks.finalMove);
         if (due || iter + 1 === iters || learner.overflowState.iteration >= 0) {
           const replay = await learner.settle();
           if (replay >= 0) { iter = replay; continue; }

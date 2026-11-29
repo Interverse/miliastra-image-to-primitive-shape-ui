@@ -1,5 +1,5 @@
 "use strict";
-importScripts('animation-sequences.js?v=10','animation-motion.js?v=5','animation-fit-pool.js?v=4','animation-media.js?v=3','animation-progress.js?v=1','animation-core.js?v=7','worker-primeval.js?v=memory-4g-1','focus.js?v=2','splat-core.js?v=6','splat-gpu.js?v=3','pixel-perfect.js?v=3');
+importScripts('animation-sequences.js?v=11','animation-motion.js?v=5','animation-fit-pool.js?v=4','animation-media.js?v=3','animation-progress.js?v=1','animation-core.js?v=7','worker-primeval.js?v=memory-4g-1','focus.js?v=2','splat-core.js?v=8','splat-gpu.js?v=4','pixel-perfect.js?v=3');
 self.onmessage=async({data:msg})=>{
  if(!['process','preview'].includes(msg.cmd))return;
  const started=performance.now();let fitPool=null;
