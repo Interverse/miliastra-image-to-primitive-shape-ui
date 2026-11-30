@@ -11,6 +11,20 @@ frame.addEventListener('load',async()=>{
   const w=frame.contentWindow,d=w.document,$=id=>d.getElementById(id),errors=[];
   w.addEventListener('error',e=>errors.push(e.message));w.alert=m=>errors.push(m);w.confirm=()=>true;
   const change=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new w.Event('change'));};
+  const preset=name=>$('presetCards').querySelector(`input[value="${name}"]`);
+  check(!$('advancedSettings').open&&preset('primeval').checked&&!preset('primeval').closest('.preset-card').querySelector('.preset-auto').hidden&&$('advancedCustom').hidden,'Primeval preset chosen automatically; Advanced options start closed');
+  $('advancedSettings').open=true;
+  $('numPrimsManual').value='77';$('numPrimsManual').dispatchEvent(new w.Event('input'));
+  check(!$('advancedCustom').hidden,'changed settings are marked Custom');
+  preset('splat').click();check($('fitMethod').value==='splat'&&$('splatIterations').value==='3000'&&$('numPrimsManual').value==='2000'&&$('advancedCustom').hidden&&preset('splat').closest('.preset-card').querySelector('.preset-auto').hidden,'Splat preset applies its settings');
+  preset('pixel').click();check($('fitMethod').value==='pixel'&&$('advancedCustom').hidden,'Pixel-perfect preset');
+  preset('primeval').click();check($('fitMethod').value==='primeval'&&$('numPrimsManual').value==='2000'&&$('primevalSpeed').value==='turbo'&&$('shapeMixed').checked&&$('focusDetail').checked&&$('advancedCustom').hidden,'choosing Primeval again restores its settings');
+  const count=n=>$('presetCounts').querySelector(`input[value="${n}"]`);
+  count(400).click();check($('numPrimsManual').value==='400'&&count(400).checked&&$('advancedCustom').hidden,'shape count preset sets the count');
+  preset('splat').click();check($('numPrimsManual').value==='400'&&count(400).checked&&$('advancedCustom').hidden,'chosen shape count is kept when the preset changes');
+  preset('pixel').click();check($('presetCountRow').hidden&&$('presetCountRow').offsetHeight===0,'Pixel-perfect hides the shape count presets');
+  preset('primeval').click();count(2000).click();check($('numPrimsManual').value==='2000'&&count(2000).checked&&!count(400).checked,'shape count presets switch');
+  change('fitMethod','gaussian');check(!$('advancedCustom').hidden&&!$('presetCards').querySelector('input:checked'),'Gaussian is outside the presets');change('fitMethod','primeval');
   check(Array.from($('fitMethod').options,o=>o.value).join(',')==='primeval,splat,pixel,gaussian,legacy','five fitting methods, Splat right below Primeval');
   check($('fitMethod').value==='primeval','Primeval is the default');
   check(Array.from($('primevalSpeed').options,o=>o.value).join(',')==='turbo,fast','optimization order without Draft');
@@ -21,7 +35,7 @@ frame.addEventListener('load',async()=>{
   check(w.getComputedStyle($('legacyShapeChecks')).gridTemplateColumns.split(' ').length===2,'Primeval uses a balanced two-column shape grid');
   check($('primevalSpeed').selectedOptions[0].textContent===w.LOCALES.en['fitting.maximumDetail'],'merged detail mode uses the accelerated exact implementation');
   for(const lang of Object.keys(w.LOCALES)){
-   change('langSelect',lang);check($('fitMethod').options[4].textContent===w.LOCALES[lang]['fitting.legacy']&&$('fitMethod').options[2].textContent===w.LOCALES[lang]['pixel.method'],'localized selector '+lang);check($('splatHint').textContent===w.LOCALES[lang]['splat.hint'],'localized Splat note '+lang);
+   change('langSelect',lang);check($('fitMethod').options[4].textContent===w.LOCALES[lang]['fitting.legacy']&&$('fitMethod').options[2].textContent===w.LOCALES[lang]['pixel.method'],'localized selector '+lang);check($('splatHint').textContent===w.LOCALES[lang]['splat.hint'],'localized Splat note '+lang);check(Array.from($('presetCards').children).every(e=>e.scrollWidth<=e.clientWidth+1)&&$('presetCards').textContent.includes(w.LOCALES[lang]['presets.splatDesc'])&&$('advancedSettings').querySelector('summary').textContent.includes(w.LOCALES[lang]['presets.advanced']),'localized preset cards fit '+lang);
    const cards=Array.from($('legacyShapeChecks').children).filter(e=>!e.hidden);
    check(cards.length===4&&cards.every(e=>e.scrollWidth<=e.clientWidth+1),'four shape cards fit '+lang);
    check($('primevalSpeed').options[0].textContent===w.LOCALES[lang]['fitting.turbo'],'localized optimization controls '+lang);

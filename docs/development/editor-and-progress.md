@@ -67,10 +67,8 @@ their original behavior. There is no preview dropdown.
 Primeval/Turbo stream each committed shape into an SVG layer cache on the main
 thread. Browser rendering is coalesced to animation frames, without delaying
 fitting. Checkpoint snapshots reconcile earlier changes; refinement sends layer
-replacements plus actual completed-work counters. RGB joint optimization reports
-iteration progress, while RGBA refinement reports layer operations across its
-scheduled passes. The bar can finish early when the fitter converges. The final
-preview uses final fitted pixels. Gaussian, Legacy and Outline retain their
+replacements plus actual completed-work counters. The final preview uses final
+fitted pixels. Gaussian, Legacy and Outline retain their
 existing raster/contour progress previews.
 
 The opaque RGB reference used internally for transparent inputs sends progress
@@ -90,3 +88,55 @@ The lower-effort optimization is labeled Draft (stored profile `fastest`). A loc
 400-triangle, 128px VoxEdit comparison took 2.61s for Draft and 5.44s for Turbo;
 PSNR was 28.09 versus 29.08 dB. This is a single diagnostic run, not a universal
 speed claim, but establishes a useful speed/quality tradeoff for keeping Draft.
+
+## Whole-job progress bars
+
+Each job card, the Generation preview bar and the overall bar show one
+continuous 0-100% range per image, from start to finish (`js/job-progress.js`).
+The phase name stays in the status text; the bar never restarts or goes back.
+
+A job is a list of stages: decode, Focus detail (only when the automatic map is
+not cached), worker start, Upscale (tile counts), fitting, then finishing
+(native export and conversion after the last progress message). The fitting
+stage is split into the segments the worker stream shows: a new segment starts
+when the stream switches between search steps and refinement counters, when a
+refinement total changes, or when a counter falls back. Primeval Turbo is
+search plus three refinement passes; Maximum Detail transparent is reference
+search, its refinement, foundation, refinement and recycling; Maximum Detail
+Mixed is three candidate fits plus retyping. GIF/APNG/video jobs report frames
+done out of the frame count. In temporal Primeval animations a keyframe's full
+fit counts through the same search and refinement segments, a warm refine or
+repair moves the frame to half, and a frame counts as complete only once it is
+stored (before, a frame counted as done when its search ended, so the bar sat
+near 100% while the last refinements ran).
+
+Stage weights are expected milliseconds: fit work units (count x working
+megapixels, or steps for Splat/Gaussian, frames for animations) times a
+per-mode rate, and fixed-plus-per-megapixel times for the other stages. The
+defaults and segment shares were measured on a 16-thread desktop (1080x540
+source, Chrome): for example Turbo Mixed 2,000 at 1024 px took 242 s, 43%
+search and 34%/3%/20% for the three refinement passes; Maximum Detail Triangle
+500 at 512 px was 90% search. A segment's step fraction maps to time through
+`ln(1+kx)/ln(1+k)`, because early Turbo steps are slower. After every completed
+job the browser stores the measured rate, stage times, segment shares and
+curves for that mode and shape family (localStorage
+`job-progress-calibration-v1`), so later runs on the same machine track elapsed
+time more closely. Paused, cancelled and failed runs are not learned from.
+
+A stage with counters that runs more than 25% off its estimate (for example
+Upscale, about 115 s per source megapixel on one thread) is re-weighted from its
+own measured rate.
+
+Between messages the bar advances at the measured rate of the current stage,
+easing toward the next expected report (one frame, or 2% of the stage). Stages
+without counters advance by expected time and slow down near their estimate.
+Re-estimates (image size after decode, frame count) keep the bar where it is
+and spread the rest over the remaining range. The displayed value glides to
+the target over about 0.4 s and is held below 100% until the job is done. The
+remaining time is shown after 3 s, from the pace so far, smoothed over a few
+seconds. A failed job counts as finished in the overall bar; cancelled jobs are
+left out. Progress display never changes fitting steps, counts or output.
+
+`tests/primeval/run-job-progress.cjs` replays the measured streams for every
+method and checks the bar never goes back, does not jump or stall, finishes at
+100% and gets closer to elapsed time after calibration.

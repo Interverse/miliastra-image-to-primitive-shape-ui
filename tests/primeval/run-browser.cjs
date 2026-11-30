@@ -66,6 +66,7 @@ const server=http.createServer((req,res)=>{
  if(ok){
   await page.locator('details').evaluate(e=>e.open=false);await page.locator('#app').scrollIntoViewIfNeeded();
   const app=page.frames().find(f=>f.url().endsWith('/index.html'));
+  await app.evaluate(()=>{document.getElementById('advancedSettings').open=true;});
   await app.evaluate(()=>document.querySelector('#numPrims').max='10000');
   await app.fill('#numPrimsManual','2000');
   for(const method of ['primeval','gaussian','legacy']){

@@ -90,10 +90,12 @@ const check = (ok, text) => { console.log(`${ok ? "PASS" : "FAIL"} ${text}`); if
 
     await page.setInputFiles("#fileInput", spritePath);
     await page.waitForFunction(() => document.getElementById("fitMethod").value === "pixel", undefined, { timeout: 20000 });
+    check(await page.evaluate(() => { const card = document.querySelector('.preset-card:has(input[value="pixel"])'); return card.classList.contains("active") && !card.querySelector(".preset-auto").hidden && !document.getElementById("advancedSettings").open; }),
+      "the Pixel-perfect preset card is marked Auto; Advanced options stay closed");
     const layout = await page.evaluate(() => ({ count: document.getElementById("numPrimsManual").closest(".param-item").getBoundingClientRect().height,
       shapes: document.getElementById("legacyShapeChecks").getBoundingClientRect().height, opacity: document.getElementById("outputAlphaSettings").getBoundingClientRect().height,
-      hint: document.getElementById("pixelHint").getBoundingClientRect().height }));
-    check(layout.count === 0 && layout.shapes === 0 && layout.opacity === 0 && layout.hint > 0, `an image with ${visible} visible pixels selects Pixel-perfect; count, shapes and Opacity take no space`);
+      hint: !document.getElementById("pixelHint").hidden }));
+    check(layout.count === 0 && layout.shapes === 0 && layout.opacity === 0 && layout.hint, `an image with ${visible} visible pixels selects Pixel-perfect; count, shapes and Opacity take no space`);
     await page.click("#btnSubmit");
     await page.waitForFunction(() => document.querySelector(".job-status.done") || document.querySelector(".job-error"), undefined, { timeout: 60000 });
     await page.locator(".job-card:has(.job-status.done) .job-actions button").first().click();

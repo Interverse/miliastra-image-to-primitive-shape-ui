@@ -15,7 +15,7 @@ try{const page=await browser.newPage({acceptDownloads:true,serviceWorkers:fallba
  await page.addInitScript(()=>{const Base=Worker;window.__terminated=[];window.Worker=class extends Base{postMessage(msg,...rest){if(msg.cmd==='process')this.jobId=msg.jobId;return super.postMessage(msg,...rest);}terminate(){if(this.jobId)window.__terminated.push(this.jobId);super.terminate();}};});
  const cases=fallback?[['primeval','turbo']]:[['primeval','turbo'],['primeval','fast'],['legacy',null],['gaussian',null]];
  for(const [method,speed] of cases){
-  await page.goto('http://127.0.0.1:8353/index.html');
+  await page.goto('http://127.0.0.1:8353/index.html');await page.evaluate(()=>{document.getElementById('advancedSettings').open=true;});
   assert.equal(await page.locator('[data-experiment="groups"]').count(),0);
   await page.selectOption('#fitMethod',method);
   await page.fill('#numPrimsManual',method==='gaussian'?'400':'5000');await page.locator('#numPrimsManual').dispatchEvent('change');
@@ -47,7 +47,7 @@ try{const page=await browser.newPage({acceptDownloads:true,serviceWorkers:fallba
   console.log('PASS pause, worker stop, partial metadata, JSON/PNG/SVG/GIA/Lua exports and layout',method,speed||'',data.config.completed_primitives);
  }
  if(!fallback){
-  await page.goto('http://127.0.0.1:8353/index.html');
+  await page.goto('http://127.0.0.1:8353/index.html');await page.evaluate(()=>{document.getElementById('advancedSettings').open=true;});
   await page.fill('#numPrimsManual','80');await page.locator('#numPrimsManual').dispatchEvent('change');await page.fill('#primevalResolution','64');await page.locator('#focusDetail').uncheck();
   const file=path.join(root,'tests/primeval/fixtures/input.png');await page.setInputFiles('#fileInput',[file,file]);await page.locator('#btnSubmit').click();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('[data-pause-job]')).some(b=>!b.disabled),undefined,{timeout:120000});

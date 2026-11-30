@@ -87,5 +87,5 @@
     return {width: mapWidth, height: mapHeight, values, strength: STRENGTH, additive: ADDITIVE};
   }
 
-  globalThis.Focus = {analyze, combine, CANCELLED, MODEL, STRENGTH, ADDITIVE};
+  globalThis.Focus = {analyze, combine, cached: (file) => cache.has(file), CANCELLED, MODEL, STRENGTH, ADDITIVE};
 })();

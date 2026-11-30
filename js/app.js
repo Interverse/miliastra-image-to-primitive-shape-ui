@@ -152,6 +152,8 @@
 
   const numPrimsSlider = $("numPrims");
   const numPrimsManual = $("numPrimsManual");
+  // Shape count picked on the preset panel; kept across method changes until a count is typed.
+  let countPreset=null;
   const animationSource=AnimationUI.createSource();let animationInputActive=false,animationMethod='splat';
   // GIF/video can be fitted with Splat (default) or Primeval only.
   const ANIMATION_METHODS=['splat','primeval','pixel'];
@@ -165,6 +167,7 @@
     numPrimsManual.value = numPrimsSlider.value;
     $("numPrimsVal").textContent = numPrimsSlider.value;
   });
+  for(const input of [numPrimsSlider,numPrimsManual])input.addEventListener("input",event=>{if(event.isTrusted)countPreset=null;});
   numPrimsManual.addEventListener("input", () => {
     numPrimsManual.setCustomValidity("");
     const value = Number(numPrimsManual.value);
@@ -233,7 +236,7 @@
     $("pixelHint").hidden=!pixel;
     // Upload previews of small images keep hard pixel edges.
     $("fileThumbs").classList.toggle("pixelated",pixel);$("animationSource").classList.toggle("pixelated",pixel);
-    numPrimsManual.closest(".param-item").hidden=pixel;
+    numPrimsManual.closest(".param-item").hidden=pixel;$("presetCountRow").hidden=pixel;
     $("primevalSettings").hidden=!primeval;
     $("gaussianHint").hidden=!gaussian;
     $("splatHint").hidden=!splat;
@@ -258,7 +261,9 @@
   /* Shared fitting parameters are remembered per method, and separately for
    * GIF/video: switching methods saves the old method's values and restores
    * the new method's (page defaults the first time; 1,000 shapes for GIF/video). */
-  const METHOD_FIELDS=["numPrimsManual","imageScale","outputAlpha","enablePngMode","useBackgroundColor","backgroundColor","enhancedMode"];
+  const METHOD_FIELDS=["numPrimsManual","imageScale","outputAlpha","enablePngMode","useBackgroundColor","backgroundColor","enhancedMode","primevalResolution","splatResolution"];
+  // GIF/video fits every frame, so they start at 1,000 shapes and Detail 512.
+  const ANIMATION_DEFAULTS={numPrimsManual:"1000",primevalResolution:"512",splatResolution:"512"};
   const readMethodFields=()=>{
     const values={shape:selectedFitShape()};
     for(const id of METHOD_FIELDS){const input=$(id);values[id]=input.type==="checkbox"?input.checked:input.value;}
@@ -270,7 +275,7 @@
   function saveMethodSettings(){methodSettings.set(methodSettingsKey,readMethodFields());}
   function loadMethodSettings(){
     methodSettingsKey=methodKey();
-    const values=methodSettings.get(methodSettingsKey)||{...METHOD_DEFAULTS,...(animationInputActive?{numPrimsManual:"1000"}:{})};
+    const values=methodSettings.get(methodSettingsKey)||{...METHOD_DEFAULTS,...(animationInputActive?ANIMATION_DEFAULTS:{})};
     for(const id of METHOD_FIELDS){
       const input=$(id);
       if(input.type==="checkbox"){input.checked=values[id];input.dispatchEvent(new Event("change"));}
@@ -278,18 +283,26 @@
     }
     const shape=shapePairs.find(([,name])=>name===values.shape);
     if(shape)$("shape"+shape[0]).checked=true;
+    if(countPreset){numPrimsManual.value=countPreset;numPrimsManual.dispatchEvent(new Event("input"));}
   }
-  /* Pixel-perfect is chosen automatically while every queued input would need
-   * fewer than PixelPerfect.THRESHOLD controls as a Pixel-perfect copy (GIF:
-   * average per frame). If a larger input is added, the method used before
-   * comes back. A method chosen by hand is kept until the queue is emptied. */
-  let autoPixelFrom=null,methodChosen=false;
+  /* The preset (method) is chosen automatically once every queued input is
+   * analysed: Pixel-perfect while every input needs fewer than
+   * PixelPerfect.THRESHOLD controls as a Pixel-perfect copy (GIF: average per
+   * frame), Splat for GIF/video or when every still is transparent flat-colour
+   * art (AutoMethod), Primitives otherwise. A preset or method chosen by hand
+   * is kept until the queue is emptied. */
+  let methodChosen=false,presetsReady=false;
   function setFitMethod(method){saveMethodSettings();$("fitMethod").value=method;loadMethodSettings();syncShapeLabels();updateSubtitle();}
+  function recommendedMethod(){
+    if(pendingFiles.every(entry=>entry.pixelControls<PixelPerfect.THRESHOLD))return "pixel";
+    if(pendingFiles.some(entry=>AnimationUI.isFile(entry.file)))return "splat";
+    return pendingFiles.every(entry=>entry.flatArt)?"splat":"primeval";
+  }
   function autoPixelMethod(){
-    if(methodChosen||currentMode!=="fill"||!pendingFiles.length||pendingFiles.some(entry=>entry.pixelControls===undefined))return;
-    const small=pendingFiles.every(entry=>entry.pixelControls<PixelPerfect.THRESHOLD),method=$("fitMethod").value;
-    if(small&&method!=="pixel"){autoPixelFrom=method;setFitMethod("pixel");}
-    else if(!small&&method==="pixel"&&autoPixelFrom){const previous=autoPixelFrom;autoPixelFrom=null;setFitMethod(previous);}
+    if(methodChosen||currentMode!=="fill"||!pendingFiles.length||pendingFiles.some(entry=>entry.pixelControls===undefined||(!AnimationUI.isFile(entry.file)&&entry.flatArt===undefined)))return;
+    const method=recommendedMethod();
+    if(animationInputActive)animationMethod=method;
+    if(method!==$("fitMethod").value)setFitMethod(method);
   }
   /* Controls counted off the page in one persistent worker (worker-pixel.js). */
   let countWorker=null,countId=0;const countReplies=new Map();
@@ -314,7 +327,7 @@
     }finally{URL.revokeObjectURL(url);video.removeAttribute("src");video.load();}
   }
   $("fitMethod").addEventListener("change",()=>{
-    autoPixelFrom=null;methodChosen=true;
+    methodChosen=true;
     saveMethodSettings();
     if(animationInputActive)animationMethod=$("fitMethod").value;
     loadMethodSettings();syncShapeLabels();updateSubtitle();
@@ -327,10 +340,78 @@
     $("backgroundColorSettings").hidden=!active;
     $("backgroundColorRow").hidden=!active||!$("useBackgroundColor").checked;
     $("backgroundColorValue").textContent=$("backgroundColor").value.toUpperCase();
+    if(presetsReady)syncPresetCards();
   }
   $("enablePngMode").addEventListener("change",syncBackgroundColor);
   $("useBackgroundColor").addEventListener("change",syncBackgroundColor);
   $("backgroundColor").addEventListener("input",syncBackgroundColor);
+
+  /* Presets: tuned settings for Primeval, Splat and Pixel-perfect. Choosing a
+   * preset applies all of its values; every other control is under Advanced
+   * options, which shows "Custom" once the settings differ from the preset.
+   * PNG mode follows the queue's transparency, as on upload. */
+  const FIT_PRESETS={
+    primeval:{numPrimsManual:"2000",imageScale:"1",outputAlpha:"100",useBackgroundColor:false,shape:"mixed",primevalSpeed:"turbo",primevalResolution:"1024",focusDetail:true,aiUpscale:false,experiments:[]},
+    splat:{numPrimsManual:"2000",imageScale:"1",splatIterations:"3000",splatResolution:"1024"},
+    pixel:{imageScale:"1"}
+  };
+  function presetValues(name){
+    const values={...FIT_PRESETS[name]};
+    if(animationInputActive)for(const [id,value] of Object.entries(ANIMATION_DEFAULTS))if(id in values)values[id]=value;
+    if(countPreset&&"numPrimsManual" in values)values.numPrimsManual=countPreset;
+    return values;
+  }
+  const queueTransparent=()=>!pendingFiles.length||pendingFiles.some(entry=>entry.hasTransparency);
+  function applyFitPreset(name){
+    methodChosen=true;
+    if(animationInputActive)animationMethod=name;
+    setFitMethod(name);
+    for(const [id,value] of Object.entries(presetValues(name))){
+      if(id==="shape"){const shape=shapePairs.find(([,key])=>key===value);$("shape"+shape[0]).checked=true;continue;}
+      if(id==="experiments"){setExperiments("",value);continue;}
+      const input=$(id);
+      if(input.type==="checkbox"){input.checked=value;input.dispatchEvent(new Event("change"));}
+      else{input.value=value;input.dispatchEvent(new Event("input"));input.dispatchEvent(new Event("change"));}
+    }
+    if(name==="primeval")$("enablePngMode").checked=queueTransparent();
+    syncShapeLabels();
+  }
+  function presetCustomized(){
+    const method=$("fitMethod").value;
+    if(!FIT_PRESETS[method])return true;
+    if(method==="primeval"&&$("enablePngMode").checked!==queueTransparent())return true;
+    return Object.entries(presetValues(method)).some(([id,value])=>{
+      if(id==="shape")return selectedFitShape()!==value;
+      if(id==="experiments")return readExperiments("").length!==value.length;
+      const input=$(id);
+      if(input.type==="checkbox")return input.checked!==value;
+      // Numbers compare by value ("1.0" equals "1"), other fields as text.
+      return input.value!==value&&(input.value===""||Number(input.value)!==Number(value));
+    });
+  }
+  function syncPresetCards(){
+    const method=$("fitMethod").value;
+    document.querySelectorAll('input[name="fitPreset"]').forEach(input=>{
+      input.checked=input.value===method;
+      input.disabled=$("fitMethod").querySelector(`option[value="${input.value}"]`).disabled;
+      const card=input.closest(".preset-card");
+      card.classList.toggle("active",input.checked);
+      card.querySelector(".preset-auto").hidden=!(input.checked&&!methodChosen);
+    });
+    document.querySelectorAll('input[name="presetCount"]').forEach(input=>{
+      input.checked=Number(input.value)===Number(numPrimsManual.value);
+      input.closest(".count-chip").classList.toggle("active",input.checked);
+    });
+    $("advancedCustom").hidden=!presetCustomized();
+  }
+  // Click (not change) so choosing the current preset again restores its values.
+  document.querySelectorAll('input[name="fitPreset"]').forEach(input=>input.addEventListener("click",()=>applyFitPreset(input.value)));
+  document.querySelectorAll('input[name="presetCount"]').forEach(input=>input.addEventListener("click",()=>{
+    countPreset=input.value;numPrimsManual.value=input.value;numPrimsManual.dispatchEvent(new Event("input"));syncPresetCards();
+  }));
+  // Capture also sees non-bubbling events; sync again after the field's own handlers.
+  for(const type of ["input","change"])$("advancedSettings").addEventListener(type,()=>{syncPresetCards();queueMicrotask(syncPresetCards);},true);
+  presetsReady=true;
   syncShapeLabels();
   /* ════════════════════ outline primitive cards ════════════════════ */
 
@@ -661,7 +742,6 @@
   }
 
   function addFiles(files) {
-    if(!pendingFiles.length)methodChosen=false;
     for (const file of files) {
       if (!file || (!file.type.startsWith("image/")&&!AnimationUI.isFile(file))) continue;
       const entry = { file, url: AnimationUI.isFile(file)&&!AnimationMedia.imageType(file)?AnimationUI.poster:URL.createObjectURL(file), focus: { enabled: true, automatic: true, areas: [] } };
@@ -685,6 +765,7 @@
       animationControls(file).catch(()=>Infinity).then(count=>{entry.pixelControls=count;if(pendingFiles.includes(entry))autoPixelMethod();});
       return;
     }
+    AutoMethod.measureFile(file).then(AutoMethod.prefersSplat,()=>false).then(flatArt=>{entry.flatArt=flatArt;if(pendingFiles.includes(entry))autoPixelMethod();});
     decodeToRGBA(file).then(decoded => {
       entry.hasTransparency = hasTransparentPixels(decoded.data.data);
       if (!pendingFiles.includes(entry)) return;
@@ -710,8 +791,9 @@
     if (pendingFiles.length) {
       $("enablePngMode").checked = pendingFiles.some(item => item.hasTransparency);
       syncBackgroundColor();
-    }
+    } else methodChosen = false;
     updateUploadReady();
+    autoPixelMethod();
   }
 
   // Thumbnail buttons act on their image and never open the file picker.
@@ -1218,6 +1300,8 @@
   async function startJob(job) {
     job.status = "processing";
     job.startedAt=performance.now();
+    // One monotonic progress range for the whole job (js/job-progress.js).
+    job.tracker=JobProgress.create(AnimationUI.isFile(job.file)?{...job.config,animation:true}:job.config,{},job.startedAt);job.progressView=null;
     if(job.config.fit_method==='primeval'||job.config.fit_method==='splat'){
       const slots=Math.max(1,Math.min(MAX_CONCURRENT,runningCount()+jobs.filter(j=>j.status==='queued').length));
       const threads=Math.max(1,Math.min(16,Math.floor((navigator.hardwareConcurrency||1)/slots)));
@@ -1242,8 +1326,11 @@
     let importance = null;
     const focus = job.config.focus;
     delete job.config.focus_result;
+    const focusRuns=job.config.fit_method==="primeval"&&job.config.primeval_turbo&&focus&&focus.enabled&&focus.automatic&&!Focus.cached(job.file);
+    job.tracker.replan({width:decoded.width,height:decoded.height,focus:!!focusRuns},performance.now());
     if (job.config.fit_method === "primeval" && job.config.primeval_turbo && focus && focus.enabled) {
       job.phase = "focus";
+      job.tracker.enter("focus",performance.now());
       renderJobs();
       let automatic = null, status = focus.automatic ? "used" : "off";
       if (focus.automatic) {
@@ -1270,7 +1357,7 @@
     }
 
     let workerFile = job.config.mode === "outline" ? "js/worker-outline.js?v=structure-priority-7" :
-      job.config.fit_method === "primeval" ? "js/worker-primeval.js?v=memory-4g-1" :
+      job.config.fit_method === "primeval" ? "js/worker-primeval.js?v=progress-1" :
       job.config.fit_method === "splat" ? "js/worker-splat.js?v=9" :
       job.config.fit_method === "pixel" ? "js/worker-pixel.js?v=3" :
       job.config.fit_method === "compression" ? "js/worker-compress.js?v=3" :
@@ -1285,7 +1372,10 @@
       const msg = event.data;
       if (msg.jobId !== job.id || job.status!=="processing") return;
       if (msg.type === "progress") {
-        const wasReady=canPauseJob(job);
+        const wasReady=canPauseJob(job),now=performance.now();
+        if(msg.phase==="upscale"){if(msg.upscaleTotal)job.tracker.set("upscale",msg.upscaleStep/msg.upscaleTotal,now);else job.tracker.enter("upscale",now);}
+        else if(msg.phase==="init")job.tracker.enter("start",now);
+        else job.tracker.fit(msg,now);
         if(job.config.fit_method==='primeval')job.partialDrawing=ProgressResult.update(job.partialDrawing,msg);
         if(msg.checkpoint)job.checkpoint=msg.checkpoint;
         if(!msg.previewOnly)job.progress = msg.step;
@@ -1302,6 +1392,7 @@
         if(msg.result.primeval_png){job.primevalOriginalElements=JSON.stringify(msg.result.elements);job.primevalEdited=false;}
         job.status = "done";
         job.progress = job.progressTotal;
+        job.tracker.finish(performance.now());
         releaseWorker(workerFile, worker);
         job.worker = null;
         pumpQueue();
@@ -1325,6 +1416,7 @@
     };
 
     const buffer = decoded.data.data.buffer;
+    job.tracker.enter("start",performance.now());
     worker.postMessage({
       cmd: "process",
       jobId: job.id,
@@ -1338,13 +1430,18 @@
 
   function startAnimationJob(job){
     if(!jobs.some(j=>j.id===selectedPreviewJobId&&j.status==='processing'))selectedPreviewJobId=job.id;
-    const worker=new Worker('js/worker-animation.js?v=splat-8');job.worker=worker;
+    const worker=new Worker('js/worker-animation.js?v=progress-1');job.worker=worker;
     worker.onmessage=({data})=>{
       if(job.status!=="processing")return;
       if(data.type.startsWith('animation-frame')){animationGeneration.handle(job,data);scheduleProgressFlush();}
-      else if(data.type==='progress'){job.progress=data.step;job.progressTotal=data.total;scheduleProgressFlush();scheduleGenerationPreview();}
+      else if(data.type==='progress'){
+        job.progress=data.step;job.progressTotal=data.total;
+        // Frames done so far, as one range; the frame count may only be known late.
+        if(data.total>0){if(job.tracker.info.frames!==data.total)job.tracker.replan({frames:data.total},performance.now());job.animationFraction=Math.max(job.animationFraction||0,Math.min(1,data.step/data.total));job.tracker.fit({step:job.animationFraction,total:1},performance.now());}
+        scheduleProgressFlush();scheduleGenerationPreview();
+      }
       else if(data.type==='done'){
-        job.result=data.result;job.config={...job.config,...data.result.config};job.status='done';job.progress=job.progressTotal;
+        job.result=data.result;job.config={...job.config,...data.result.config};job.status='done';job.progress=job.progressTotal;job.tracker.finish(performance.now());
         job.previewUrl=URL.createObjectURL(new Blob([data.poster],{type:'image/png'}));if(!AnimationMedia.imageType(job.file))job.thumbUrl=job.previewUrl;
         worker.terminate();job.worker=null;animationGeneration.finish(job);updateGenerationPreview(job,{});pumpQueue();
       }else if(data.type==='error'){console.error('Animation fitting failed',data.detail);job.status='error';job.error=t(data.message);worker.terminate();job.worker=null;pumpQueue();}
@@ -1411,7 +1508,7 @@
     for (const entry of pendingFiles) {
       jobs.push(createJob(entry.file, entry.url, captureConfig(entry.file, entry)));
     }
-    pendingFiles = [];
+    pendingFiles = [];methodChosen=false;
     updateUploadReady();
     pumpQueue();
   });
@@ -1439,21 +1536,47 @@
    * and one rAF-batched flush per frame regardless of how many worker
    * messages arrive — no per-message querySelector/layout work. */
   const progressFillEls = new Map(); // jobId -> element
+  const progressTextEls = new Map(); // jobId -> "42% · 3 min left"
   let progressFlushQueued = false;
+
+  /* Whole-job fraction (never decreasing) and remaining time; read once per flush. */
+  function readJobProgress(job,now){
+    if(job.status!=="processing"||!job.tracker)return job.progressView;
+    return job.progressView=job.tracker.read(now);
+  }
+  function jobFraction(job){return ["done","paused","error"].includes(job.status)?1:["processing","pausing"].includes(job.status)?job.progressView?.fraction||0:0;}
+  function progressText(job){
+    const view=job.progressView;if(!view)return job.status==="processing"?"0%":"";
+    const pct=Math.floor(100*view.fraction)+"%";
+    return view.remaining==null?pct:pct+" · "+t("progress.left",{time:JobProgress.duration(view.remaining,I18N.lang)});
+  }
+  function jobStatusText(job){
+    return job.status === "done" && job.result?.config?.quality?.classification === "quality-regression" ? t("compression.failed") :
+      job.status === "processing" && ["native","lossless","partition","fit","refine"].includes(job.phase) ? t("compression.phase."+job.phase) :
+      job.status==="processing"&&job.phase==="model" ? t("batch.phase.model") :
+      job.status==="processing"&&job.phase==="focus" ? t("batch.phase.focus") :
+      job.status==="processing"&&job.phase==="upscale" ? t("upscale.phase") :
+      job.status==="processing"&&job.tracker?.current()==="finish" ? t("progress.finishing") : statusLabel(job.status);
+  }
 
   function flushProgress() {
     progressFlushQueued = false;
+    const now=performance.now();
     for (const job of jobs) {
       if (job.status !== "processing") continue;
+      const view=readJobProgress(job,now);
       const fill = progressFillEls.get(job.id);
-      if (fill) {
-        const pct = job.refinementTotal&&job.status==="processing"?Math.round(100*job.refinementStep/job.refinementTotal):job.progressTotal ? Math.round(100 * job.progress / job.progressTotal) : 0;
-        fill.style.width = pct + "%";
-      }
+      if (fill&&view) fill.style.width = (100*view.fraction).toFixed(1) + "%";
+      const text=progressTextEls.get(job.id),value=progressText(job);
+      if(text&&text.textContent!==value)text.textContent=value;
+      if(job.statusElement&&!job.generationFrames){const label=jobStatusText(job);if(job.statusElement.textContent!==label)job.statusElement.textContent=label;}
     }
     for(const job of jobs)if(job.status==='processing'&&job.generationFrames&&job.statusElement){const state=animationGeneration.view(job);if(state)job.statusElement.textContent=t('animation.frameProgress',{frame:state.sourceFrame,total:state.totalSource});}
+    renderGenerationStatus();
     renderOverall();
   }
+  // Time-based advance between worker messages (Focus, export, long frames).
+  setInterval(()=>{if(jobs.some(job=>job.status==="processing"))scheduleProgressFlush();},250);
 
   function scheduleProgressFlush() {
     if (progressFlushQueued) return;
@@ -1477,15 +1600,11 @@
     $("batchAnimationLoadSpeedField").hidden=!finishedAnimations.some(job=>isPixelConfig(job.result.config));
     $("batchLuaBudgetNote").hidden = !jobs.some(job=>["done","paused"].includes(job.status)&&job.result&&!compressionLuaFits(job.result));
     if (!jobs.length) return;
+    // Each job's own continuous fraction; failed jobs have no work left.
     let totalProgress = 0;
-    let denom = 0;
-    for (const job of active) {
-      denom++;
-      if (["done","paused"].includes(job.status)) totalProgress += 1;
-      else if (job.status === "processing" && job.progressTotal) totalProgress += job.progress / job.progressTotal;
-    }
-    const pct = denom ? Math.round(100 * totalProgress / denom) : 0;
-    $("overallFill").style.width = pct + "%";
+    for (const job of active) totalProgress += jobFraction(job);
+    const pct = active.length ? 100 * totalProgress / active.length : 0;
+    $("overallFill").style.width = pct.toFixed(1) + "%";
     $("overallLabel").textContent = t("batch.jobCount", { done: doneCount, total: active.length || jobs.length });
   }
 
@@ -1504,12 +1623,19 @@
     vector.hidden=!display?.previewVector;img.hidden=!!display?.previewVector||!display?.previewUrl;
     if(display?.previewVector&&vector.firstChild!==display.previewVector)vector.replaceChildren(display.previewVector);
     if(display?.previewUrl&&img.src!==display.previewUrl)img.src=display.previewUrl;
-    const refining=display?.refinementTotal>0&&job.status==='processing'&&!display.completed;
-    const fraction=refining?display.refinementStep/display.refinementTotal:job?.progress/Math.max(1,job?.progressTotal||1);
-    $('generationStatus').textContent=job?(refining?t('compression.phase.refine'):statusLabel(job.status))+' · '+Math.min(100,Math.round(100*fraction))+'%':'';
-    const animatedStatus=animationGeneration.status(job);if(animatedStatus)$('generationStatus').textContent=animatedStatus;
-    $('refinementProgress').hidden=!refining;$('refinementProgress').max=display?.refinementTotal||1;$('refinementProgress').value=display?.refinementStep||0;
+    renderGenerationStatus(job);
     document.querySelectorAll('#jobList .job-card').forEach(card=>card.classList.toggle('preview-selected',card.dataset.jobId===selectedPreviewJobId));
+  }
+  /* Status line and bar under the preview: phase name, then the whole job's progress. */
+  function renderGenerationStatus(job=jobs.find(j=>j.id===selectedPreviewJobId)){
+    const status=$('generationStatus'),bar=$('refinementProgress');
+    if(!job){status.textContent='';bar.hidden=true;return;}
+    const processing=job.status==='processing',display=animationGeneration.view(job)||job;
+    const refining=processing&&display?.refinementTotal>0&&!display.completed&&job.tracker?.current()!=='finish';
+    const label=animationGeneration.status(job)||(refining?t('compression.phase.refine'):jobStatusText(job));
+    const text=processing?label+' · '+progressText(job):label;
+    if(status.textContent!==text)status.textContent=text;
+    bar.hidden=!processing;bar.max=1000;bar.value=Math.round(1000*jobFraction(job));
   }
   function scheduleGenerationPreview(){if(previewFramePending)return;previewFramePending=true;requestAnimationFrame(()=>{previewFramePending=false;renderGenerationPreview();});}
   function nativeProgressNode(node,width,height,config){
@@ -1564,7 +1690,7 @@
     const list = $("jobList");
     $("batchEmpty").hidden = jobs.length > 0;
     list.innerHTML = "";
-    progressFillEls.clear();
+    progressFillEls.clear();progressTextEls.clear();
     for (const job of jobs) {
       const card = document.createElement("div");
       card.className = "job-card";
@@ -1594,12 +1720,12 @@
       const status = document.createElement("span");
       status.className = "job-status " + job.status;
       status.classList.toggle("quality-failed",job.result?.config?.quality?.classification === "quality-regression");
-      status.textContent = job.status === "done" && job.result?.config?.quality?.classification === "quality-regression" ? t("compression.failed") :
-        job.status === "processing" && ["native","lossless","partition","fit","refine"].includes(job.phase) ? t("compression.phase."+job.phase) :
-        job.status==="processing"&&job.phase==="model" ? t("batch.phase.model") :
-        job.status==="processing"&&job.phase==="focus" ? t("batch.phase.focus") :
-        job.status==="processing"&&job.phase==="upscale" ? t("upscale.phase") : statusLabel(job.status);
+      status.textContent = jobStatusText(job);
       job.statusElement=status;statusRow.appendChild(status);
+      if(job.status==="processing"){
+        const text=document.createElement("span");text.className="job-progress-text";
+        text.textContent=progressText(job);progressTextEls.set(job.id,text);statusRow.appendChild(text);
+      }
       if (["done","paused"].includes(job.status) && job.result) {
         const info = document.createElement("span");
         info.textContent = t("batch.elements", { n: job.result.elements_count }) +
@@ -1617,8 +1743,7 @@
         fill.className = "progress-fill";
         fill.dataset.jobProgress = job.id;
         progressFillEls.set(job.id, fill);
-        const pct = job.refinementTotal&&job.status==="processing"?Math.round(100*job.refinementStep/job.refinementTotal):job.progressTotal ? Math.round(100 * job.progress / job.progressTotal) : 0;
-        fill.style.width = pct + "%";
+        fill.style.width = (100*jobFraction(job)).toFixed(1) + "%";
         track.appendChild(fill);
         progress.appendChild(track);
         body.appendChild(progress);
@@ -2342,7 +2467,7 @@
       ? t(fillVariant === "png" ? "result.mode.fillPng" : "result.mode.fill")
       : t("result.mode.outline");
 
-    $("statMode").textContent = animated ? t("animation.title") : splat ? "Splat" : data.config?.engine === "pixel-browser" ? t("pixel.method") : data.config?.engine === "primeval-browser" ? "Primeval" : data.config?.engine === "compression-browser" ? t("compression.name") : gaussianCount ? "GaussianImage" : modeText;
+    $("statMode").textContent = animated ? t("animation.title") : splat ? "Splat" : data.config?.engine === "pixel-browser" ? t("pixel.method") : data.config?.engine === "primeval-browser" ? t("fitting.primitives") : data.config?.engine === "compression-browser" ? t("compression.name") : gaussianCount ? "GaussianImage" : modeText;
     $("statTotal").textContent = String(elements.length);
     $("statEllipse").textContent = String(ellipseCount);
     $("statGaussian").textContent = String(gaussianCount);

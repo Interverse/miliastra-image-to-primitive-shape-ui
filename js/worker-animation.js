@@ -1,5 +1,5 @@
 "use strict";
-importScripts('animation-sequences.js?v=11','animation-motion.js?v=5','animation-fit-pool.js?v=4','animation-media.js?v=3','animation-progress.js?v=1','animation-core.js?v=7','worker-primeval.js?v=memory-4g-1','focus.js?v=2','splat-core.js?v=8','splat-gpu.js?v=4','pixel-perfect.js?v=3');
+importScripts('animation-sequences.js?v=11','animation-motion.js?v=5','animation-fit-pool.js?v=4','animation-media.js?v=3','animation-progress.js?v=1','job-progress.js?v=1','animation-core.js?v=7','worker-primeval.js?v=memory-4g-1','focus.js?v=2','splat-core.js?v=8','splat-gpu.js?v=4','pixel-perfect.js?v=3');
 self.onmessage=async({data:msg})=>{
  if(!['process','preview'].includes(msg.cmd))return;
  const started=performance.now();let fitPool=null;
@@ -162,6 +162,10 @@ self.onmessage=async({data:msg})=>{
    if(config.fit_method==='pixel'){await pixelFrame(rgba,width,height,timestamp,duration,transparent,identical);return;}
    if(config.fit_method==='splat'){await splatFrame(rgba,width,height,timestamp,duration,transparent,identical);return;}
    if(!temporal){await independent(rgba,width,height,timestamp,duration,transparent,identical);return;}
+   // Progress within this frame: a full fit counts through its search and
+   // refinement passes; a warm refine or repair only to half; complete when stored.
+   let frameDone=0,fullFit=null;const frameProgress=(fraction,metricsSnapshot)=>{frameDone=Math.max(frameDone,Math.min(.98,fraction));self.postMessage({type:'progress',step:sourceFrames-1+frameDone,total:expected||animation.frames.length+1,phase:'animation',...(metricsSnapshot?{metrics:metricsSnapshot}:{})});};
+   const fullFitProgress=(data,from)=>{if(data.phase==='upscale')return;fullFit??=JobProgress.create({...config,fit_method:'primeval',enable_png_mode:config.enable_png_mode||transparent},{width,height});fullFit.fit(data,performance.now());frameProgress(from+(.98-from)*fullFit.fitted());};
    frameStart(sourceFrames);const stream=live?new AnimationProgress.Stream(data=>self.postMessage(data),{sourceFrame:sourceFrames,totalSource:expected,shapeCount:Number(config.num_primitives)||2000}):null;
    let frame;
    if(identical)frame=animation.frames.at(-1),metrics.repeated++;
@@ -190,10 +194,10 @@ self.onmessage=async({data:msg})=>{
     const focusTarget=referenceFocusError===null?1:Math.max(expectedFocusError*1.08,expectedFocusError+.004);
     let result=await processPrimeval({temporalFocusTarget:focusTarget+.0005,temporalErrorTarget:errorTarget+.0005,previousDrawing:refine?predictedDrawing:null,frameSize:animation,cmd:'process',rgba:rgba.buffer,width,height,importance,config:{...config,fit_method:'primeval',enable_png_mode:config.enable_png_mode||transparent}},data=>{
      if(data.type==='error')failure=data.message;
-     if(data.type==='progress'){stream?.push(data);self.postMessage({type:'progress',step:sourceFrames-1+(data.step/(data.total||1)),total:expected||animation.frames.length+1,phase:data.phase||'animation'});}
+     if(data.type==='progress'){stream?.push(data);if(!refine)fullFitProgress(data,0);}
     });
     if(!result)throw Error(failure||'Primeval frame fitting failed');
-    if(refine){metrics.lastAttempt={global:result.temporal_error,focus:result.temporal_focus_error,globalTarget:errorTarget,focusTarget,replacements:result.temporal_replacements||0};self.postMessage({type:'progress',step:sourceFrames,total:expected,phase:'animation',metrics:{...metrics}});}
+    if(refine){metrics.lastAttempt={global:result.temporal_error,focus:result.temporal_focus_error,globalTarget:errorTarget,focusTarget,replacements:result.temporal_replacements||0};frameProgress(.5,{...metrics});}
     let currentDetail=detail(rgba,width,height,result,false,importance),detailFailed=refine&&!AnimationMotion.detailAccepts(referenceDetail,currentDetail);
     // Warm starts may need another cheap repair before a full restart.
     for(let retry=0;allowWarmRepair&&refine&&retry<2&&(result.temporal_error>errorTarget+.0005||result.temporal_focus_error>focusTarget+.0005||detailFailed);retry++){
@@ -202,7 +206,7 @@ self.onmessage=async({data:msg})=>{
      if(Array.isArray(next.temporal_order)&&Array.isArray(result.temporal_order))next.temporal_order=next.temporal_order.map(i=>result.temporal_order[i]);
      next.temporal_replacements=(next.temporal_replacements||0)+(result.temporal_replacements||0);result=next;metrics.warmRetries=(metrics.warmRetries||0)+1;
      currentDetail=detail(rgba,width,height,result,false,importance);detailFailed=!AnimationMotion.detailAccepts(referenceDetail,currentDetail);
-     metrics.lastAttempt={global:result.temporal_error,focus:result.temporal_focus_error,globalTarget:errorTarget,focusTarget,replacements:result.temporal_replacements||0};self.postMessage({type:'progress',step:sourceFrames,total:expected,phase:'animation',metrics:{...metrics}});
+     metrics.lastAttempt={global:result.temporal_error,focus:result.temporal_focus_error,globalTarget:errorTarget,focusTarget,replacements:result.temporal_replacements||0};frameProgress(.5+.1*(retry+1),{...metrics});
     }
     if(detailFailed)metrics.detailFallbacks++;
     let acceptedRefine=refine;
@@ -210,7 +214,8 @@ self.onmessage=async({data:msg})=>{
       acceptedRefine=false;
       if(focus?.enabled&&config.primeval_turbo&&focus.automatic){metrics.focusAnalyses++;try{automaticMap=await Focus.analyze({},rgba,width,height,{cancelled:false});}catch(error){automaticMap=null;}importance=Focus.combine(automaticMap,focus.areas||[],width,height);}
 
-      result=await processPrimeval({cmd:'process',rgba:rgba.buffer,width,height,importance,config:{...config,fit_method:'primeval',enable_png_mode:config.enable_png_mode||transparent}},data=>{if(data.type==='error')failure=data.message;else if(data.type==='progress')stream?.push(data);});
+      const from=frameDone;fullFit=null;
+      result=await processPrimeval({cmd:'process',rgba:rgba.buffer,width,height,importance,config:{...config,fit_method:'primeval',enable_png_mode:config.enable_png_mode||transparent}},data=>{if(data.type==='error')failure=data.message;else if(data.type==='progress'){stream?.push(data);fullFitProgress(data,from);}});
       if(!result)throw Error(failure||'Primeval keyframe fitting failed');
     }
     if(!acceptedRefine){

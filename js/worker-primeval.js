@@ -50,7 +50,7 @@ async function processPrimeval(msg,emit=(...args)=>postMessage(...args)){
     if(config.ai_upscale){
       emit({type:"progress",jobId:msg.jobId,step:0,total:count,phase:"upscale"});
       const {upscale}=await import('./ai-upscale.js');
-      const enhanced=await upscale(rgba,msg.width,msg.height);
+      const enhanced=await upscale(rgba,msg.width,msg.height,(upscaleStep,upscaleTotal)=>emit({type:"progress",jobId:msg.jobId,step:0,total:count,phase:"upscale",upscaleStep,upscaleTotal}));
       fittingPixels=enhanced.rgba;fittingWidth=enhanced.width;fittingHeight=enhanced.height;upscaleMetadata=enhanced.metadata;
     }
     if(msg.previousDrawing){

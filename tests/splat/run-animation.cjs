@@ -43,11 +43,13 @@ const check = (ok, text) => { console.log(`${ok ? "PASS" : "FAIL"} ${text}`); if
     // moving.gif averages under 1,000 visible pixels, so Pixel-perfect is chosen first.
     if (!process.env.SPLAT_GIF) {
       await page.waitForFunction(() => document.getElementById("fitMethod").value === "pixel", undefined, { timeout: 20000 });
-      await page.selectOption("#fitMethod", "splat");
+      // The Splat preset card overrides the automatic choice.
+      await page.click('.preset-card:has(input[value="splat"])');
     }
     check(await page.inputValue("#fitMethod") === "splat", process.env.SPLAT_GIF ? "GIF input defaults to Splat" : "Splat chosen by hand over automatic Pixel-perfect");
     check(await page.evaluate(() => [...document.getElementById("fitMethod").options].filter((o) => !o.disabled).map((o) => o.value).sort().join()) === "pixel,primeval,splat",
       "animation offers Splat, Primeval and Pixel-perfect");
+    await page.evaluate(() => { document.getElementById("advancedSettings").open=true; });
     await page.fill("#numPrimsManual", process.env.SPLAT_COUNT || "150"); await page.dispatchEvent("#numPrimsManual", "change");
     await page.fill("#splatIterations", process.env.SPLAT_STEPS || "200"); await page.fill("#splatResolution", process.env.SPLAT_DETAIL || "64");
     await page.click("#btnSubmit");
