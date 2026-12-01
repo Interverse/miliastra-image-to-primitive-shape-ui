@@ -236,7 +236,7 @@
     $("pixelHint").hidden=!pixel;
     // Upload previews of small images keep hard pixel edges.
     $("fileThumbs").classList.toggle("pixelated",pixel);$("animationSource").classList.toggle("pixelated",pixel);
-    numPrimsManual.closest(".param-item").hidden=pixel;$("presetCountRow").hidden=pixel;
+    numPrimsManual.closest(".param-item").hidden=pixel;$("presetCountRow").hidden=pixel;$("presetSpeedRow").hidden=!primeval;
     $("primevalSettings").hidden=!primeval;
     $("gaussianHint").hidden=!gaussian;
     $("splatHint").hidden=!splat;
@@ -351,7 +351,7 @@
    * options, which shows "Custom" once the settings differ from the preset.
    * PNG mode follows the queue's transparency, as on upload. */
   const FIT_PRESETS={
-    primeval:{numPrimsManual:"2000",imageScale:"1",outputAlpha:"100",useBackgroundColor:false,shape:"mixed",primevalSpeed:"turbo",primevalResolution:"1024",focusDetail:true,aiUpscale:false,experiments:[]},
+    primeval:{numPrimsManual:"2000",imageScale:"1",outputAlpha:"100",useBackgroundColor:false,shape:"mixed",primevalResolution:"1024",focusDetail:true,aiUpscale:false,experiments:[]},
     splat:{numPrimsManual:"2000",imageScale:"1",splatIterations:"3000",splatResolution:"1024"},
     pixel:{imageScale:"1"}
   };
@@ -402,10 +402,18 @@
       input.checked=Number(input.value)===Number(numPrimsManual.value);
       input.closest(".count-chip").classList.toggle("active",input.checked);
     });
+    document.querySelectorAll('input[name="presetSpeed"]').forEach(input=>{
+      input.checked=input.value===$("primevalSpeed").value;
+      input.closest(".count-chip").classList.toggle("active",input.checked);
+    });
     $("advancedCustom").hidden=!presetCustomized();
   }
   // Click (not change) so choosing the current preset again restores its values.
   document.querySelectorAll('input[name="fitPreset"]').forEach(input=>input.addEventListener("click",()=>applyFitPreset(input.value)));
+  // Optimization is chosen on the preset panel and kept when the preset is applied again.
+  document.querySelectorAll('input[name="presetSpeed"]').forEach(input=>input.addEventListener("click",()=>{
+    $("primevalSpeed").value=input.value;$("primevalSpeed").dispatchEvent(new Event("change"));syncPresetCards();
+  }));
   document.querySelectorAll('input[name="presetCount"]').forEach(input=>input.addEventListener("click",()=>{
     countPreset=input.value;numPrimsManual.value=input.value;numPrimsManual.dispatchEvent(new Event("input"));syncPresetCards();
   }));

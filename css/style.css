@@ -1756,7 +1756,8 @@ img.pixelated, .pixelated img, .pixelated canvas { image-rendering: pixelated; }
 .preset-count { display: grid; gap: 6px; }
 .preset-count > .field-label { margin-bottom: 0; }
 .preset-count[hidden] { display: none; }
-.count-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.count-chips { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.speed-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .count-chip { position: relative; padding: 8px 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .count-chip input { display: block; position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .count-chip:has(input:focus-visible) { outline: 2px solid var(--md-primary); outline-offset: 2px; }

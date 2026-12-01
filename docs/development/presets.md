@@ -42,7 +42,7 @@ switch to a method not yet used in the session lands on the preset values.
 
 | Preset | Values |
 | --- | --- |
-| Primitives | Turbo, Detail 1024 (512 for GIF/video), Mixed, Focus detail on, Upscale off, no experimental options, 2,000 shapes (1,000 for GIF/video), scale 1, Opacity 100%, no custom background |
+| Primitives | Maximum Detail (Turbo selectable on the card row), Detail 1024 (512 for GIF/video), Mixed, Focus detail on, Upscale off, no experimental options, 2,000 shapes (1,000 for GIF/video), scale 1, Opacity 100%, no custom background |
 | Splat | 3,000 steps, Detail 1024 (512 for GIF/video), 2,000 splats (1,000 for GIF/video), scale 1 |
 | Pixel-perfect | scale 1 |
 
@@ -55,7 +55,12 @@ preset, or when the method is Gaussian or Legacy.
 
 ## Shape count
 
-Below the preset cards, 200 / 400 / 1000 / 2000 set the shape count
+While Primitives is selected, a row below the preset cards picks
+Optimization: Maximum Detail (default) or Turbo. It mirrors the Optimization
+select under Advanced options; applying the preset again keeps the chosen
+optimization, and it does not mark the settings Custom.
+
+Below that, 100 / 200 / 400 / 1000 / 2000 set the shape count
 (hidden for Pixel-perfect, which has no count). The chosen count replaces the
 preset's count, so it is kept when the preset or method changes, including an
 automatic change, and does not mark the settings Custom. Typing or dragging a

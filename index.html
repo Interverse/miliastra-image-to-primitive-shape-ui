@@ -13,7 +13,7 @@
   </script>
   <title data-i18n="app.pageTitle">Miliastra Wonderland Image Fitter</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='38' cy='42' r='26' fill='%234355B9'/%3E%3Crect x='48' y='44' width='36' height='36' rx='6' fill='%23E8A317' transform='rotate(12 66 62)'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=count-presets-2">
+  <link rel="stylesheet" href="css/style.css?v=speed-presets-1">
 </head>
 <body>
   <header class="topbar">
@@ -69,9 +69,13 @@
           <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="splat"><span class="shape-icon">▒</span><span class="preset-text"><strong>Splat</strong><small data-i18n="presets.splatDesc">Softer look, Lua export only</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
           <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="pixel"><span class="shape-icon">▦</span><span class="preset-text"><strong data-i18n="pixel.method">Pixel-perfect</strong><small data-i18n="presets.pixelDesc">Pixel art and small images</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
         </div>
+        <div class="preset-count" id="presetSpeedRow">
+          <span class="field-label" id="presetSpeedLabel" data-i18n="fitting.optimization">Optimization</span>
+          <div class="shape-checks count-chips speed-chips" id="presetSpeeds" role="radiogroup" aria-labelledby="presetSpeedLabel"><label class="shape-check count-chip"><input type="radio" name="presetSpeed" value="fast"><span data-i18n="fitting.maximumDetail">Maximum Detail</span></label><label class="shape-check count-chip"><input type="radio" name="presetSpeed" value="turbo"><span data-i18n="fitting.turbo">Turbo</span></label></div>
+        </div>
         <div class="preset-count" id="presetCountRow">
           <span class="field-label" id="presetCountLabel" data-i18n="fillParams.numPrims">Primitive count</span>
-          <div class="shape-checks count-chips" id="presetCounts" role="radiogroup" aria-labelledby="presetCountLabel"><label class="shape-check count-chip"><input type="radio" name="presetCount" value="200"><span>200</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="400"><span>400</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="1000"><span>1000</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="2000"><span>2000</span></label></div>
+          <div class="shape-checks count-chips" id="presetCounts" role="radiogroup" aria-labelledby="presetCountLabel"><label class="shape-check count-chip"><input type="radio" name="presetCount" value="100"><span>100</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="200"><span>200</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="400"><span>400</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="1000"><span>1000</span></label><label class="shape-check count-chip"><input type="radio" name="presetCount" value="2000"><span>2000</span></label></div>
         </div>
       </section>
 
@@ -98,8 +102,8 @@
             <div class="form-field">
               <label for="primevalSpeed" data-i18n="fitting.optimization">Optimization</label>
               <select id="primevalSpeed" class="num-input">
-                <option value="turbo" data-i18n="fitting.turbo" selected>Turbo</option>
-                <option value="fast" data-i18n="fitting.maximumDetail">Maximum Detail</option>
+                <option value="turbo" data-i18n="fitting.turbo">Turbo</option>
+                <option value="fast" data-i18n="fitting.maximumDetail" selected>Maximum Detail</option>
               </select>
               <p id="contourHint" class="hint" data-i18n="fitting.contourHint">Prioritizes smoother contours.</p>
             </div>
@@ -889,6 +893,6 @@
   <script src="js/animation-generation-ui.js?v=3"></script>
   <script src="js/animation-media.js?v=3"></script>
   <script src="js/animation-ui.js?v=16"></script>
-  <script src="js/app.js?v=count-presets-1"></script>
+  <script src="js/app.js?v=speed-presets-1"></script>
 </body>
 </html>
