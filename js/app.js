@@ -81,6 +81,7 @@
 
   function setView(view) {
     if(view!=="upload")animationSource.stop();
+    if(view!=="result"&&R?.job.historyDirty)saveHistory(R.job);
     activeView = view;
     $("viewUpload").classList.toggle("active", view === "upload");
     $("viewResult").classList.toggle("active", view === "result");
@@ -1401,6 +1402,7 @@
         job.status = "done";
         job.progress = job.progressTotal;
         job.tracker.finish(performance.now());
+        saveHistory(job);
         releaseWorker(workerFile, worker);
         job.worker = null;
         pumpQueue();
@@ -1450,8 +1452,8 @@
       }
       else if(data.type==='done'){
         job.result=data.result;job.config={...job.config,...data.result.config};job.status='done';job.progress=job.progressTotal;job.tracker.finish(performance.now());
-        job.previewUrl=URL.createObjectURL(new Blob([data.poster],{type:'image/png'}));if(!AnimationMedia.imageType(job.file))job.thumbUrl=job.previewUrl;
-        worker.terminate();job.worker=null;animationGeneration.finish(job);updateGenerationPreview(job,{});pumpQueue();
+        job.posterBlob=new Blob([data.poster],{type:'image/png'});job.previewUrl=URL.createObjectURL(job.posterBlob);if(!AnimationMedia.imageType(job.file))job.thumbUrl=job.previewUrl;
+        worker.terminate();job.worker=null;animationGeneration.finish(job);updateGenerationPreview(job,{});saveHistory(job);pumpQueue();
       }else if(data.type==='error'){console.error('Animation fitting failed',data.detail);job.status='error';job.error=t(data.message);worker.terminate();job.worker=null;pumpQueue();}
     };
     worker.onerror=()=>{if(job.status==='processing'){job.status='error';job.error=t('animation.codec');worker.terminate();job.worker=null;pumpQueue();}};
@@ -1495,7 +1497,7 @@
       job.partialDrawing=null;job.checkpoint=null;
       if(result.primeval_drawing)job.primevalOriginalElements=JSON.stringify(result.elements);
       updateGenerationPreview(job,{});
-      renderJobs();showResult(job);
+      renderJobs();showResult(job);saveHistory(job);
     }catch(error){job.status='error';job.error=error.message||t('error.decode');renderJobs();}
   }
   $('btnPausePreview').addEventListener('click',()=>pauseJob(jobs.find(j=>j.id===selectedPreviewJobId)));
@@ -2614,6 +2616,7 @@
   });
 
   function showResult(job, keepState) {
+    if (R && R.job !== job && R.job.historyDirty) saveHistory(R.job);
     shownJob = job;
     const data = job.result;
     const keepOrigin = keepState && R && R.job === job ? R.origin : null;
@@ -2621,7 +2624,7 @@
       job,
       data,
       ppu: (data.config && data.config.pixel_per_unit) || (data.config && data.config.primitive_size) || 1,
-      origin: keepOrigin || job.importOrigin || { x: data.image_center.x, y: data.image_center.y },
+      origin: keepOrigin || job.importOrigin || (job.savedOrigin && { ...job.savedOrigin }) || { x: data.image_center.x, y: data.image_center.y },
       scale: 1,
       hovered: null,
       selected: keepState && R && R.job === job ? R.selected : null,
@@ -2630,7 +2633,7 @@
       outputHasTransparency: Boolean(data.config && data.config.output_has_transparency),
     };
     if (!job.editUndo) { job.editUndo = []; job.editRedo = []; }
-    $("exportFileName").value = job.baseName;
+    $("exportFileName").value = job.exportName ?? job.baseName;
     $("originX").value = R.origin.x;
     $("originY").value = R.origin.y;
     fillRetryInputs(job);
@@ -2943,6 +2946,7 @@
    * render, an edited one a clean drawing of the current shapes (no selection,
    * origin, mask or underlay), refreshed shortly after each change. */
   function scheduleFittedThumb() {
+    markHistoryDirty();
     clearTimeout(thumbTimer);
     thumbTimer = setTimeout(updateFittedThumb, 250);
   }
@@ -3354,6 +3358,7 @@
 
   function setOriginPoint(point) {
     R.origin = { x: point.x, y: point.y };
+    markHistoryDirty();
     $("originX").value = point.x.toFixed(1);
     $("originY").value = point.y.toFixed(1);
     if (R.selected !== null && R.data.elements[R.selected]) showDetail(R.data.elements[R.selected], R.selected);
@@ -4292,10 +4297,175 @@
     }
   });
 
+  /* ════════════════════ History (js/history.js) ════════════════════
+   * Every finished fitting job is saved in this browser: source file, all
+   * settings (the job config), the full result and editor state (edited
+   * shapes, origin, export name). Opening an entry restores it as a finished
+   * job; later edits update the same entry. Imported JSON/CSS/SVG is not saved. */
+  const historyThumbUrls = [];
+  let historyTimer = 0, historyPersistAsked = false, historyRenderToken = 0;
+  const historyEligible = (job) => Boolean(job && ["done", "paused"].includes(job.status) && job.result && !job.historyDeleted && job.result.config?.engine !== "import-browser");
+  function setHistoryStatus(text) { $("historyStatus").textContent = text; $("historyStatus").hidden = !text; }
+  function markHistoryDirty() {
+    if (!R || !R.job.historyId || R.job.historyDeleted) return;
+    R.job.historyDirty = true;
+    clearTimeout(historyTimer);
+    historyTimer = setTimeout(() => { if (R && R.job.historyDirty) saveHistory(R.job); }, 1000);
+  }
+  ["originX", "originY", "exportFileName"].forEach((id) => $(id).addEventListener("input", markHistoryDirty));
+  $("btnResetOrigin").addEventListener("click", markHistoryDirty);
+  window.addEventListener("pagehide", () => { if (R && R.job.historyDirty) saveHistory(R.job); });
+
+  const HISTORY_THUMB = 112;
+  async function historyThumb(job) {
+    const result = job.result, { width, height } = result.image_size || { width: 1, height: 1 };
+    const scale = Math.min(1, HISTORY_THUMB / Math.max(width, height));
+    const thumb = document.createElement("canvas");
+    thumb.width = Math.max(1, Math.round(width * scale)); thumb.height = Math.max(1, Math.round(height * scale));
+    const g = thumb.getContext("2d");
+    const edited = result.primeval_png ? job.primevalEdited : Boolean(job.editUndo && job.editUndo.length);
+    if (R && R.job === job && !result.animation && (edited || !result.primeval_png)) {
+      // The shown result: draw its current shapes, as the Fitted result thumbnail does.
+      thumbRendering = true;
+      try { drawScene(g, scale, 0, 0); } finally { thumbRendering = false; }
+    } else {
+      let source = null;
+      try {
+        const pixels = result.preview_rgba;
+        if (result.primeval_png && !edited) source = await createImageBitmap(new Blob([result.primeval_png], { type: "image/png" }));
+        else if (pixels && !result.animation) source = await createImageBitmap(new ImageData(new Uint8ClampedArray(pixels.buffer || pixels, pixels.byteOffset || 0, width * height * 4), width, height));
+        else if (job.posterBlob) source = await createImageBitmap(job.posterBlob);
+        else source = await createImageBitmap(job.file);
+      } catch (error) { source = null; }
+      if (source) { g.drawImage(source, 0, 0, thumb.width, thumb.height); source.close?.(); }
+    }
+    return new Promise((resolve) => thumb.toBlob(resolve, "image/png"));
+  }
+
+  function saveHistory(job) {
+    if (!historyEligible(job)) return Promise.resolve();
+    job.historyId ||= crypto.randomUUID ? crypto.randomUUID() : `h${Date.now()}${Math.random().toString(36).slice(2)}`;
+    job.historyCreated ||= Date.now();
+    job.historyDirty = false;
+    // Editor state is read now, while this result is still the shown one.
+    if (R && R.job === job) { job.savedOrigin = { x: R.origin.x, y: R.origin.y }; job.exportName = $("exportFileName").value; }
+    const id = job.historyId;
+    const run = async () => {
+      if (!historyEligible(job)) return;
+      const config = job.config, result = job.result;
+      const entry = {
+        name: job.name, method: config.fit_method || "primeval", mode: config.mode || result.mode || "fill",
+        turbo: Boolean(config.primeval_turbo), animated: Boolean(result.animation), count: result.elements ? visibleElements(result).length : 0,
+        created: job.historyCreated, updated: Date.now(), thumb: await historyThumb(job),
+      };
+      await JobHistory.save(id, entry, {
+        created: job.historyCreated, status: job.status, file: job.file, name: job.name, baseName: job.baseName, exportName: job.exportName ?? null,
+        config, result, origin: job.savedOrigin || null, poster: job.posterBlob || null,
+        primevalOriginalElements: job.primevalOriginalElements ?? null, primevalEdited: Boolean(job.primevalEdited),
+      });
+      if (!historyPersistAsked) { historyPersistAsked = true; JobHistory.persist(); }
+    };
+    job.historySaving = (job.historySaving || Promise.resolve()).then(run).then(
+      () => { setHistoryStatus(""); renderHistory(); },
+      (error) => { console.error("History save failed", error); setHistoryStatus(t("history.saveFailed")); });
+    return job.historySaving;
+  }
+
+  async function openHistory(id) {
+    const open = jobs.find((job) => job.historyId === id && ["done", "paused"].includes(job.status) && !job.historyDeleted);
+    if (open) { showResult(open); return; }
+    let row = null;
+    try { row = await JobHistory.load(id); } catch (error) { console.error("History open failed", error); }
+    if (!row) { setHistoryStatus(t("history.openFailed")); renderHistory(); return; }
+    setHistoryStatus("");
+    const poster = row.poster ? URL.createObjectURL(row.poster) : null;
+    const job = createJob(row.file, poster && !AnimationMedia.imageType(row.file) ? poster : URL.createObjectURL(row.file), row.config);
+    Object.assign(job, {
+      name: row.name, baseName: row.baseName, result: row.result, status: row.status === "paused" ? "paused" : "done", progress: 1, progressTotal: 1,
+      historyId: id, historyCreated: row.created, savedOrigin: row.origin || null, posterBlob: row.poster || null,
+    });
+    if (row.exportName != null) job.exportName = row.exportName;
+    if (poster) job.previewUrl = poster;
+    if (row.primevalOriginalElements != null) { job.primevalOriginalElements = row.primevalOriginalElements; job.primevalEdited = row.primevalEdited; }
+    jobs.push(job);
+    renderJobs();
+    showResult(job);
+  }
+
+  async function removeHistory(ids) {
+    for (const job of jobs) if (ids === null || ids.includes(job.historyId)) { job.historyDeleted = true; job.historyDirty = false; }
+    // Let a save in progress finish first so it cannot bring the entry back.
+    await Promise.all(jobs.map((job) => job.historySaving).filter(Boolean));
+    try {
+      if (ids === null) await JobHistory.clear(); else await Promise.all(ids.map((id) => JobHistory.remove(id)));
+      setHistoryStatus("");
+    } catch (error) { console.error("History delete failed", error); setHistoryStatus(t("history.deleteFailed")); }
+    renderHistory();
+  }
+  $("btnHistoryClear").addEventListener("click", () => { if (confirm(t("history.clearConfirm"))) removeHistory(null); });
+
+  function historyMethodLabel(entry) {
+    const label = entry.mode === "outline" ? t("result.mode.outline")
+      : entry.method === "primeval" ? `${t("fitting.primitives")} · ${entry.turbo ? t("fitting.turbo") : t("fitting.maximumDetail")}`
+      : ({ splat: "Splat", pixel: t("pixel.method"), gaussian: "GaussianImage", legacy: t("fitting.legacy"), compression: t("compression.name") })[entry.method] || entry.method;
+    return entry.animated ? `${t("animation.title")} · ${label}` : label;
+  }
+  function formatBytes(bytes) {
+    const mb = bytes >= 1048576;
+    return new Intl.NumberFormat(I18N.lang, { style: "unit", unit: mb ? "megabyte" : "kilobyte", maximumFractionDigits: 1 }).format(mb ? bytes / 1048576 : Math.max(1, bytes / 1024));
+  }
+  async function renderHistory() {
+    const token = ++historyRenderToken;
+    let rows;
+    try { rows = await JobHistory.list(); }
+    catch (error) {
+      if (token !== historyRenderToken) return;
+      $("historyList").replaceChildren(); $("historyEmpty").hidden = true; $("historyTotal").hidden = true; $("btnHistoryClear").hidden = true;
+      setHistoryStatus(t("history.unavailable"));
+      return;
+    }
+    if (token !== historyRenderToken) return;
+    historyThumbUrls.splice(0).forEach((url) => URL.revokeObjectURL(url));
+    const date = new Intl.DateTimeFormat(I18N.lang, { dateStyle: "medium", timeStyle: "short" });
+    $("historyList").replaceChildren(...rows.map((entry) => {
+      const item = document.createElement("li");
+      item.className = "history-item";
+      const open = document.createElement("button");
+      open.type = "button"; open.className = "history-open"; open.title = t("history.open");
+      const img = document.createElement("img");
+      img.className = "history-thumb"; img.alt = "";
+      img.classList.toggle("pixelated", entry.method === "pixel");
+      if (entry.thumb) { const url = URL.createObjectURL(entry.thumb); historyThumbUrls.push(url); img.src = url; }
+      const text = document.createElement("span");
+      text.className = "history-text";
+      const name = document.createElement("strong");
+      name.textContent = entry.name; name.title = entry.name;
+      const meta = document.createElement("small");
+      meta.textContent = `${historyMethodLabel(entry)} · ${t("history.shapes", { n: entry.count })}`;
+      const when = document.createElement("small");
+      when.textContent = `${date.format(entry.created)} · ${formatBytes(entry.bytes || 0)}`;
+      text.append(name, meta, when);
+      open.append(img, text);
+      open.addEventListener("click", () => openHistory(entry.id));
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "history-remove"; remove.textContent = "×";
+      remove.title = t("history.remove"); remove.setAttribute("aria-label", t("history.remove"));
+      remove.addEventListener("click", () => removeHistory([entry.id]));
+      item.append(open, remove);
+      return item;
+    }));
+    $("historyEmpty").hidden = rows.length > 0;
+    $("btnHistoryClear").hidden = !rows.length;
+    $("historyTotal").hidden = !rows.length;
+    $("historyTotal").textContent = t("history.total", { size: formatBytes(rows.reduce((sum, entry) => sum + (entry.bytes || 0), 0)) });
+  }
+  I18N.onChange(() => renderHistory());
+
   /* ════════════════════ init ════════════════════ */
 
   setMode("fill");
   setView("upload");
   updateClassicToolUi();
   renderJobs();
+  renderHistory();
 })();

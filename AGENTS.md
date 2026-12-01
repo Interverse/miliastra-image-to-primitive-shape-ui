@@ -18,6 +18,7 @@ build. Serve the root over HTTP, usually port 8321. GitHub Pages uses
   fitter with the threaded CPU core as fallback.
 - `js/pixel-perfect.js`, `js/worker-pixel.js`: Pixel-perfect exact rectangles (layered).
 - `js/gia.js`, `js/gia-export.js`, `js/lua-export.js`: export and conversion.
+- `js/history.js`: History of finished results in IndexedDB; see `docs/development/history.md`.
 - `js/locales/`: all 15 supported languages.
 - `docs/development/`: current implementation notes and limitations.
 - `tests/`: fitting/export regressions and small reference fixtures.

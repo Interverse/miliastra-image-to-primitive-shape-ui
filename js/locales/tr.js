@@ -256,8 +256,6 @@ window.LOCALES["tr"] = {
   "guide.step1": "Bir veya daha fazla görsel ekleyin",
   "guide.step2": "Temel şekilleri ve algoritma parametrelerini doğrulayın",
   "guide.step3": "Önizlemeler oluşturun ve GIA / JSON / PNG dışa aktarın",
-  "tips.rule1": "Siyasi içerik, gerçek kişiler, güncel olaylar, OOC içerik veya uygunsuz başka hiçbir şeyi oluşturmayın.",
-  "tips.rule2": "Üretilen GIA varlıklarını sorumlu biçimde kullanın ve varlık merkezine yüklemeyin; araç yazarı hiçbir sonuçtan sorumlu değildir.",
   "tips.multiShape": "Dikdörtgen ve üçgen desteği şu anda sınırlıdır; çok şekilli sonuçlar kötü olabilir.",
   "tips.tutorial": "Eğitim:",
   "tips.batch": "İpucu: paralel işlemek için birden fazla görsel ekleyin — her iş kendi CPU çekirdeğinde çalışır.",

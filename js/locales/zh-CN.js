@@ -246,8 +246,6 @@ window.LOCALES["zh-CN"] = {
   "guide.step1": "添加一张或多张图片",
   "guide.step2": "确认图元和算法参数",
   "guide.step3": "生成预览并导出 GIA / JSON / PNG",
-  "tips.rule1": "禁止拟合政治、人物、事件、OOC等任何不适合的内容",
-  "tips.rule2": "请合理使用本工具生成的gia资产，不要上传到资产中心等，若造成不良影响与工具作者无关",
   "tips.multiShape": "目前对三角形和矩形支持不友好，多类型图形的效果较差",
   "tips.tutorial": "使用教程：",
   "tips.batch": "提示：一次添加多张图片可以并行处理，每个任务使用一个 CPU 核心。",

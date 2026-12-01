@@ -256,8 +256,6 @@ window.LOCALES["de"] = {
   "guide.step1": "Ein oder mehrere Bilder hinzufügen",
   "guide.step2": "Primitive und Algorithmus-Parameter bestätigen",
   "guide.step3": "Vorschauen erzeugen und GIA / JSON / PNG exportieren",
-  "tips.rule1": "Fitten Sie keine politischen Inhalte, realen Personen, aktuellen Ereignisse, OOC-Inhalte oder sonst Unangemessenes.",
-  "tips.rule2": "Verwenden Sie die erzeugten GIA-Assets verantwortungsvoll und laden Sie sie nicht in den Asset-Hub hoch; der Autor des Tools übernimmt keine Verantwortung für Folgen.",
   "tips.multiShape": "Die Unterstützung für Rechtecke und Dreiecke ist derzeit begrenzt; Ergebnisse mit mehreren Formen können schlecht ausfallen.",
   "tips.tutorial": "Anleitung:",
   "tips.batch": "Tipp: Fügen Sie mehrere Bilder hinzu, um sie parallel zu verarbeiten — jeder Auftrag läuft auf einem eigenen CPU-Kern.",

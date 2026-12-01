@@ -256,8 +256,6 @@ window.LOCALES["id"] = {
   "guide.step1": "Tambahkan satu gambar atau lebih",
   "guide.step2": "Pastikan bentuk dasar dan parameter algoritme",
   "guide.step3": "Buat pratinjau dan ekspor GIA / JSON / PNG",
-  "tips.rule1": "Jangan menyusun konten politik, orang sungguhan, peristiwa terkini, konten OOC, atau hal lain yang tidak pantas.",
-  "tips.rule2": "Gunakan aset GIA yang dihasilkan secara bertanggung jawab dan jangan mengunggahnya ke pusat aset; pembuat alat tidak bertanggung jawab atas konsekuensi apa pun.",
   "tips.multiShape": "Dukungan persegi panjang dan segitiga saat ini terbatas; hasil dengan banyak jenis bentuk bisa buruk.",
   "tips.tutorial": "Tutorial:",
   "tips.batch": "Kiat: tambahkan beberapa gambar untuk diproses paralel — setiap tugas berjalan di inti CPU-nya sendiri.",

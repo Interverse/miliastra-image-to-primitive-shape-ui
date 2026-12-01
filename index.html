@@ -13,7 +13,7 @@
   </script>
   <title data-i18n="app.pageTitle">Miliastra Wonderland Image Fitter</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='38' cy='42' r='26' fill='%234355B9'/%3E%3Crect x='48' y='44' width='36' height='36' rx='6' fill='%23E8A317' transform='rotate(12 66 62)'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/style.css?v=speed-presets-1">
+  <link rel="stylesheet" href="css/style.css?v=history-2">
 </head>
 <body>
   <header class="topbar">
@@ -66,7 +66,7 @@
         <h3 data-i18n="presets.title">Preset</h3>
         <div class="shape-checks preset-cards" id="presetCards" role="radiogroup" data-i18n-aria-label="presets.title">
           <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="primeval"><span class="shape-icon">△○□</span><span class="preset-text"><strong data-i18n="fitting.primitives">Primitives</strong><small data-i18n="presets.primevalDesc">Sharper shapes, GIA and Lua export</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
-          <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="splat"><span class="shape-icon">▒</span><span class="preset-text"><strong>Splat</strong><small data-i18n="presets.splatDesc">Softer look, Lua export only</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
+          <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="splat"><span class="shape-icon">▒</span><span class="preset-text"><strong>Splat</strong><small data-i18n="presets.splatDesc">Softer look, fastest, Lua export only</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
           <label class="shape-check preset-card"><input type="radio" name="fitPreset" value="pixel"><span class="shape-icon">▦</span><span class="preset-text"><strong data-i18n="pixel.method">Pixel-perfect</strong><small data-i18n="presets.pixelDesc">Pixel art and small images</small></span><span class="preset-auto" data-i18n="presets.auto" hidden>Auto</span></label>
         </div>
         <div class="preset-count" id="presetSpeedRow">
@@ -366,10 +366,15 @@
           <li data-i18n="guide.step3"></li>
         </ol>
         <ul class="tips">
-          <li><strong data-i18n="tips.rule1"></strong></li>
-          <li><strong data-i18n="tips.rule2"></strong></li>
-          <li data-i18n="fitting.batch"></li>
+          <li><strong data-i18n="tips.rules"></strong></li>
         </ul>
+      </section>
+      <section class="panel-section history-card" id="historySection">
+        <div class="history-head"><h3 data-i18n="history.title">History</h3><button type="button" id="btnHistoryClear" class="btn-text danger" data-i18n="history.clear" hidden>Clear all</button></div>
+        <p id="historyEmpty" class="hint" data-i18n="history.empty">Finished results are saved in this browser.</p>
+        <p id="historyStatus" class="hint history-status" role="status" hidden></p>
+        <ul id="historyList" class="history-list"></ul>
+        <p id="historyTotal" class="hint" hidden></p>
       </section>
     </aside>
   </div>
@@ -850,7 +855,7 @@
   <script src="js/locales/it.js?v=33"></script>
 
   <script src="js/locales/compression.js?v=3"></script>
-  <script src="js/locales/fitting.js?v=memory-limit-1"></script>
+  <script src="js/locales/fitting.js?v=history-1"></script>
   <script src="js/locales/focus.js?v=6"></script>
   <script src="js/locales/experimental.js?v=retired-groups-1"></script>
   <script src="js/locales/pause.js?v=1"></script>
@@ -860,7 +865,8 @@
   <script src="js/locales/animation.js?v=primitives-1"></script>
   <script src="js/locales/splat.js?v=1"></script>
   <script src="js/locales/pixel.js?v=apng-1"></script>
-  <script src="js/locales/presets.js?v=5"></script>
+  <script src="js/locales/presets.js?v=6"></script>
+  <script src="js/locales/history.js?v=1"></script>
   <script src="js/locales/progress.js?v=1"></script>
   <script src="js/i18n.js?v=25"></script>
   <script src="js/zip.js?v=25"></script>
@@ -870,6 +876,7 @@
   <script src="js/splat-core.js?v=8"></script>
   <script src="js/pixel-perfect.js?v=3"></script>
   <script src="js/auto-method.js?v=1"></script>
+  <script src="js/history.js?v=1"></script>
   <script src="js/splat-export.js?v=1"></script>
   <script src="js/splat-preview.js?v=3"></script>
   <script src="js/png-decode.js?v=24"></script>
@@ -893,6 +900,6 @@
   <script src="js/animation-generation-ui.js?v=3"></script>
   <script src="js/animation-media.js?v=3"></script>
   <script src="js/animation-ui.js?v=16"></script>
-  <script src="js/app.js?v=speed-presets-1"></script>
+  <script src="js/app.js?v=history-2"></script>
 </body>
 </html>

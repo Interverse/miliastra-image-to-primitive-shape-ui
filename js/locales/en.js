@@ -256,8 +256,6 @@ window.LOCALES["en"] = {
   "guide.step1": "Add one or more images",
   "guide.step2": "Confirm primitives and algorithm parameters",
   "guide.step3": "Generate previews and export GIA / JSON / PNG",
-  "tips.rule1": "Do not fit political content, real people, current events, out-of-character content, or anything else inappropriate.",
-  "tips.rule2": "Use the generated GIA assets responsibly and do not upload them to the asset hub; the tool author is not responsible for any consequences.",
   "tips.multiShape": "Rectangle and triangle support is currently limited; multi-shape results can be poor.",
   "tips.tutorial": "Tutorial:",
   "tips.batch": "Tip: add several images to process them in parallel — each job runs on its own CPU core.",
